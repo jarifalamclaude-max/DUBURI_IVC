@@ -145,6 +145,13 @@ var AMCore = (function () {
       this._resetSearch();
       return true;
     }
+    /* New sample rate (measured), like am_rx_set_fs(): only while searching. */
+    setFs(fs) {
+      if (this.state !== ST_SEARCH || !(fs >= 15000 && fs <= 62000)) return false;
+      this._configure(fs);
+      this._resetSearch();
+      return true;
+    }
     mute(samples) { this.muteUntil = this.n + samples; this.muted = true; this.state = ST_SEARCH; }
     pop() { return this.out.shift() || null; }
 

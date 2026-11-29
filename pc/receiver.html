@@ -209,6 +209,7 @@ footer { color: var(--faint); font-size: 12px; padding: 4px 22px 22px; }
   <div class="conn">
     <span id="connPill" class="pill">Not connected</span>
     <button id="btnConnect" class="btn primary">Connect board</button>
+    <button id="btnNano" class="btn" title="Arduino Nano running firmware/DuburiNano: the Nano samples and plays, the modem runs in this page">Connect Nano</button>
     <button id="btnAudio" class="btn" title="No ESP32? Listen with this computer's own microphone">Use this computer's microphone</button>
     <button id="btnDisconnect" class="btn" hidden>Disconnect</button>
     <button id="btnReset" class="btn ghost" hidden title="Restart the ESP32 (like pressing EN)">Reset board</button>
@@ -451,6 +452,13 @@ var AMCore = (function () {
       if (this.state !== ST_SEARCH || !MODES[mode]) return false;
       this.mode = mode; this._timing(); this._configure(this.fs);
       this.noiseInit = 0; this.noise.fill(0);
+      this._resetSearch();
+      return true;
+    }
+    /* New sample rate (measured), like am_rx_set_fs(): only while searching. */
+    setFs(fs) {
+      if (this.state !== ST_SEARCH || !(fs >= 15000 && fs <= 62000)) return false;
+      this._configure(fs);
       this._resetSearch();
       return true;
     }
@@ -1127,10 +1135,16 @@ class AudioBoard {
   /* ---- receiving ---- */
   _audio(f) {
     if (!this.buf || this.buf.length !== f.length) this.buf = new Float32Array(f.length);
-    const x = this.buf, L = this.lv;
-    for (let i = 0; i < f.length; i++) {
-      const v = 2048 + 2047 * f[i];                 /* same units as the ESP32 ADC */
-      x[i] = v; L.n++; L.s += v; L.s2 += v * v;
+    const x = this.buf;
+    for (let i = 0; i < f.length; i++) x[i] = 2048 + 2047 * f[i];   /* same units as the ESP32 ADC */
+    this._adc(x);
+  }
+  /* x: samples in ESP32 ADC units (0..4095). Level meter, modem, events. */
+  _adc(x) {
+    const L = this.lv;
+    for (let i = 0; i < x.length; i++) {
+      const v = x[i];
+      L.n++; L.s += v; L.s2 += v * v;
       if (v < L.mn) L.mn = v;
       if (v > L.mx) L.mx = v;
     }
@@ -1273,6 +1287,252 @@ class AudioLink {
   async disconnect() { this.board.stop(); }
 }
 
+/* ---------- Arduino Nano as the sound front end (firmware/DuburiNano) ----------
+   A Nano has 2 KB of RAM and no floating point, so it cannot run the modem.
+   It only samples the receiver on A0 (38.5 kHz, 10 bit) and plays tones on D9;
+   the modem (AMCore, the same code as the ESP32 firmware) runs here in the
+   page and speaks the same text protocol, so the rest of the page is unchanged.
+   USB serial at 1,000,000 baud. Nano -> PC: a sample is two bytes
+   (0x80 | v >> 7, v & 0x7F); text lines are plain ASCII between samples.
+   PC -> Nano: "R" stream on, "S" off, "I" hello, "P <slot_us> <A..X per slot>"
+   play a packet, "T <Hz> <ms>" one tone, "X" stop; the Nano answers "D ..." when done. */
+const NANO_BAUD = 1000000;
+class NanoBoard extends AudioBoard {
+  constructor(opts, write) {
+    super({ ...opts, mic: true });
+    this.write = write; this.fsNano = 0; this.tbuf = ""; this.hi = -1; this.badBytes = 0; this.ovr = 0;
+    this.helloWait = null; this.doneWait = null; this.started = false; this.fwLine = "";
+    this.cnt = 0; this.tRef = 0; this.nRef = 0; this.fsMeas = 0; this.lastFsT = 0; this.infoAsked = 0;
+  }
+  waitHello(ms) {
+    if (this.fsNano) return Promise.resolve(true);
+    return new Promise((res) => {
+      const t1 = setTimeout(() => this.write("I\n"), 2500);      /* boards that do not reset on connect */
+      const t2 = setTimeout(() => { this.helloWait = null; res(false); }, ms);
+      this.helloWait = () => { clearTimeout(t1); clearTimeout(t2); this.helloWait = null; res(true); };
+    });
+  }
+  async start(emit) {
+    this.emit = emit;
+    this.fs = this.fsNano;
+    this.rx = new AMCore.Rx(this.fs, this.mode); this.trx = new AMCore.TextRx();
+    this.pollT = setInterval(() => { const m = this.trx.poll(performance.now()); if (m) this.emit(AMCore.formatMsg(m)); }, 250);
+    this.scopeT = setInterval(() => { if (this.scopeOn && this.rx) this._scope(); }, 250);
+    this.started = true;
+    this.write("R\n");
+    this.emit(`DUBURI Arduino Nano front end ready (${this.fwLine}). Modem runs in this page. Mode ${this.mode}.`);
+    this.info();
+  }
+  stop() {
+    this.started = false;
+    if (this.tx) { this.tx.abort = true; this.write("X\n"); }
+    clearInterval(this.pollT); clearInterval(this.scopeT);
+    for (const t of this.timers) clearTimeout(t);
+    this.timers.clear();
+    try { this.write("S\n"); } catch (_) { /* port closing */ }
+  }
+  info() {
+    const m = AMCore.MODES[this.mode];
+    this.emit(`INFO node=${this.node} peer=${this.peer} fw=nano mode=${this.mode} text_max=${AMCore.TEXT_MAX} slot_ms=${Math.round(m.slot * 1000)} pkt_ms=${Math.round(m.slot * 64000)} duty=1.00 burst_s=999.0 fs=${(this.rx ? this.rx.fs : this.fsNano).toFixed(1)}`);
+  }
+  /* ---- bytes from the Nano ---- */
+  bytes(u8) {
+    if (!this.sbuf || this.sbuf.length < u8.length) this.sbuf = new Float32Array(Math.max(4096, u8.length));
+    let ns = 0;
+    for (let i = 0; i < u8.length; i++) {
+      const b = u8[i];
+      if (this.hi >= 0) {
+        if (b < 0x80) { this.sbuf[ns++] = (((this.hi & 7) << 7) | b) * 4; this.hi = -1; continue; }
+        this.badBytes++; this.hi = b; continue;
+      }
+      if (b >= 0x80) { this.hi = b; continue; }
+      if (b === 10) { const l = this.tbuf; this.tbuf = ""; this._nanoLine(l); }
+      else if (b !== 13 && this.tbuf.length < 300) this.tbuf += String.fromCharCode(b);
+    }
+    if (ns && this.started && !this.tx) {
+      this._measureFs(ns);
+      this._adc(this.sbuf.subarray(0, ns));
+    }
+  }
+  _measureFs(n) {
+    const now = performance.now();
+    this.cnt += n;
+    if (!this.tRef) { if (this.cnt > this.fs * 1.5) { this.tRef = now; this.nRef = this.cnt; this.lastFsT = now; } return; }
+    if (now - this.lastFsT < 3000) return;
+    this.lastFsT = now;
+    const fs = (this.cnt - this.nRef) * 1000 / (now - this.tRef);
+    if (!(fs > 0.9 * this.fsNano && fs < 1.1 * this.fsNano)) return;
+    this.fsMeas = fs;
+    if (now - this.tRef > 4000 && Math.abs(fs - this.rx.fs) > 0.0004 * fs && this.rx.setFs(fs)) this.fs = fs;
+  }
+  _restartFs() { this.tRef = 0; this.cnt = 0; }
+  _nanoLine(l) {
+    if (l.startsWith("DUBURI-NANO")) {
+      this.fwLine = l.slice(12).trim();
+      const m = /fs=([\d.]+)/.exec(l), o = /ovr=(\d+)/.exec(l);
+      if (m) this.fsNano = +m[1];
+      if (o) this.ovr = +o[1];
+      if (this.helloWait && this.fsNano) this.helloWait();
+      if (this.infoAsked > 0) { this.infoAsked--; return; }          /* answer to our "I" */
+      if (this.started) { this._restartFs(); this.write("R\n"); }      /* the Nano was reset: stream again */
+      return;
+    }
+    if (l.startsWith("D")) { if (this.doneWait) this.doneWait(l); return; }
+    if (l.startsWith("E") && this.emit) this.emit("ERR Nano: " + l.slice(1).trim());
+  }
+  _waitDone(ms) {
+    return new Promise((res) => {
+      const t = setTimeout(() => { this.doneWait = null; res(null); }, ms);
+      this.doneWait = (l) => { clearTimeout(t); this.doneWait = null; res(l); };
+    });
+  }
+  _stats() {
+    super._stats();
+    this.infoAsked = Math.min(this.infoAsked + 1, 3);
+    this.write("I\n");                               /* refreshes the overrun count */
+    this.emit(`NANO fs_nominal=${this.fsNano} fs_measured=${this.fsMeas ? this.fsMeas.toFixed(1) : "-"} fs_used=${this.rx ? this.rx.fs.toFixed(1) : "-"} overruns=${this.ovr} bad_bytes=${this.badBytes} (want overruns=0, bad_bytes=0)`);
+  }
+  /* ---- sending: the Nano plays the tones with its own timer ---- */
+  async _sendText(dst, rep, bytes) {
+    if (this.tx) return;
+    if (bytes.length < 1 || bytes.length > AMCore.TEXT_MAX) { this.emit(`ERR message must be 1..${AMCore.TEXT_MAX} bytes (got ${bytes.length})`); return; }
+    if (bytes.some((b) => b === 0)) { this.emit("ERR message may not contain byte 00"); return; }
+    if (!(dst >= 1 && dst <= 15)) { this.emit("ERR destination must be 1..15 (15 = all)"); return; }
+    if (!(rep >= 1 && rep <= 3)) { this.emit("ERR repeats must be 1..3"); return; }
+    const slot = AMCore.MODES[this.mode].slot, slotUs = Math.round(slot * 1e6);
+    const n = Math.ceil(bytes.length / 2), seq0 = this.seq, t0 = performance.now();
+    const tx = this.tx = { i: 0, n, abort: false };
+    this.emit(`TXMSG dst=${dst} len=${bytes.length} n=${n} rep=${rep}`);
+    this.seq = (seq0 + n) & 15;
+    for (let i = 0; i < n && !tx.abort; i++) {
+      const p = AMCore.textPacket(bytes, i, dst, this.node, seq0);
+      const tones = AMCore.txBuild(p), letters = tones.map((t) => String.fromCharCode(65 + t)).join("");
+      const data = hex2(p.cmd) + ((p.flags & AMCore.F_LAST) && p.arg === 0 ? "" : hex2(p.arg));
+      for (let k = 1; k <= rep && !tx.abort; k++) {
+        tx.i = i + 1;
+        this.emit(`TXPKT i=${i + 1} n=${n} try=${k} seq=${p.seq} flags=${p.flags.toString(16).toUpperCase()} data=${data} tones=${tones.join(",")}`);
+        const done = this._waitDone(64 * slot * 1000 + 2500);
+        this.write(`P ${slotUs} ${letters}\n`);
+        const ans = await done;
+        if (tx.abort) break;
+        if (!ans) { this.emit("ERR the Nano did not finish the packet (is DuburiNano.ino running?)"); tx.abort = true; break; }
+        if (i < n - 1 || k < rep) await sleep(400);
+      }
+    }
+    if (this.tx !== tx) return;
+    this.tx = null;
+    this._restartFs();
+    if (!tx.abort) this.emit(`TXDONE n=${n} ms=${Math.round(performance.now() - t0)}`);
+  }
+  _abortTx(quiet) {
+    if (!this.tx) return;
+    this.tx.abort = true;
+    this.write("X\n");
+    if (!quiet) this.emit(`TXABORT i=${Math.max(1, this.tx.i)} n=${this.tx.n}`);
+    this.tx = null;
+    if (this.doneWait) this.doneWait(null);
+  }
+  async _nanoTone(hz, ms) {
+    const done = this._waitDone(ms + 1500);
+    this.write(`T ${Math.round(hz)} ${Math.round(ms)}\n`);
+    return done;
+  }
+  handle(line) {
+    const w = line.trim().split(/\s+/), cmd = w[0];
+    if (this.tx && cmd !== "!") return;
+    if (cmd === "tone" && w.length >= 3) {
+      const hz = +w[1], ms = +w[2];
+      if (!(hz >= 200 && hz <= 20000 && ms >= 1 && ms <= 5000)) { this.emit("ERR usage: tone <200..20000 Hz> <1..5000 ms>"); return; }
+      const real = 8e6 / Math.round(8e6 / hz);
+      this.emit(`TONE ${hz} Hz (real ${real.toFixed(1)} Hz) for ${ms} ms`);
+      this._nanoTone(hz, ms).then(() => this._restartFs());
+    } else if (cmd === "sweep") {
+      this.emit("SWEEP: each tone ~300 ms. Watch 'scope' on the other side.");
+      (async () => {
+        for (let k = 0; k < AMCore.NTONES && this.started; k++) {
+          this.emit(`SWEEP tone ${k} = ${AMCore.toneHz(k)} Hz`);
+          await this._nanoTone(AMCore.toneHz(k), 300);
+          await sleep(150);
+        }
+        this._restartFs();
+      })();
+    } else super.handle(line);
+  }
+}
+class NanoLink {
+  constructor(onLine, onClose, opts) {
+    this.onLine = onLine; this.onClose = onClose; this.opts = opts; this.isDemo = false; this.isNano = true;
+    this.port = null; this.alive = false; this.wq = Promise.resolve(); this.enc = new TextEncoder();
+  }
+  async connect() {
+    const port = await navigator.serial.requestPort();
+    await port.open({ baudRate: NANO_BAUD, bufferSize: 1 << 16 });
+    this.port = port; this.alive = true;
+    this.writer = port.writable.getWriter();
+    this._onDisc = () => this._lost("The Nano was unplugged.");
+    if (port.addEventListener) port.addEventListener("disconnect", this._onDisc);
+    this.board = new NanoBoard(this.opts, (s) => this._write(s));
+    this._readLoop();
+    if (!(await this.board.waitHello(6000))) {
+      await this._cleanup();
+      throw new Error("no answer from DuburiNano.ino at 1,000,000 baud");
+    }
+    await this.board.start((l) => setTimeout(() => this.onLine(l), 0));
+  }
+  async _readLoop() {
+    const port = this.port;
+    while (this.alive && port.readable) {
+      this.reader = port.readable.getReader();
+      try {
+        for (;;) {
+          const { value, done } = await this.reader.read();
+          if (done) break;
+          if (value && this.board) this.board.bytes(value);
+        }
+      } catch (e) {
+        if (this.alive && !port.readable) { this._lost("Lost the Nano (" + (e && e.message ? e.message : e) + ")."); return; }
+      } finally {
+        try { this.reader.releaseLock(); } catch (_) { /* already released */ }
+      }
+    }
+    if (this.alive) this._lost("The Nano stopped answering.");
+  }
+  _write(s) {
+    if (!this.alive) return Promise.resolve();
+    const data = this.enc.encode(s);
+    this.wq = this.wq.then(() => this.writer.write(data)).catch((e) => {
+      if (this.alive) this._lost("Could not write to the Nano (" + (e && e.message ? e.message : e) + ").");
+    });
+    return this.wq;
+  }
+  send(line) { setTimeout(() => this.board.handle(line), 0); return Promise.resolve(); }
+  async reset() {                                   /* DTR pulse resets a Nano; it says hello again */
+    if (!this.port) return;
+    try {
+      await this.port.setSignals({ dataTerminalReady: false });
+      await sleep(100);
+      await this.port.setSignals({ dataTerminalReady: true });
+    } catch (_) { /* some adapters have no DTR */ }
+    setTimeout(() => this.board.info(), 2500);
+  }
+  async _cleanup() {
+    if (this.board && this.alive) this.board.stop();      /* sends "S" while the port is still open */
+    try { await this.wq; } catch (_) { /* ignore */ }
+    this.alive = false;
+    const port = this.port;
+    if (port && port.removeEventListener) port.removeEventListener("disconnect", this._onDisc);
+    try { if (this.reader) await this.reader.cancel(); } catch (_) { /* ignore */ }
+    try { if (this.writer) this.writer.releaseLock(); } catch (_) { /* ignore */ }
+    try { if (port) await port.close(); } catch (_) { /* ignore */ }
+    this.port = null;
+  }
+  async disconnect() { await this._cleanup(); }
+  _lost(reason) {
+    if (!this.alive) return;
+    this._cleanup().then(() => this.onClose(reason));
+  }
+}
+
 /* ---------- Log panel ---------- */
 class LogPanel {
   constructor() {
@@ -1308,9 +1568,10 @@ class Conn {
     $("btnDisconnect").onclick = () => this.disconnect();
     $("btnReset").onclick = () => this.reset();
     $("btnAudio").onclick = () => this.setAudio();
+    $("btnNano").onclick = () => this.connectNano();
     $("demoToggle").onchange = (e) => this.setDemo(e.target.checked);
     $("cmdForm").onsubmit = (e) => { e.preventDefault(); const v = $("cmdInput").value.trim(); if (v) { this.send(v); $("cmdInput").value = ""; } };
-    if (!this.hasSerial) $("btnConnect").disabled = true;
+    if (!this.hasSerial) { $("btnConnect").disabled = true; $("btnNano").disabled = true; }
     this._render(true);
   }
   get connected() { return this.state === "on" || this.state === "demo" || this.state === "audio"; }
@@ -1318,11 +1579,12 @@ class Conn {
   _render(skipCallback) {
     const p = $("connPill");
     p.className = "pill" + (this.state === "off" ? "" : " " + this.state);
-    p.textContent = this.state === "on" ? "Connected" + (this.node != null ? " · node " + this.node : "")
+    p.textContent = this.state === "on" ? "Connected" + (this.link && this.link.isNano ? " · Nano" : "") + (this.node != null ? " · node " + this.node : "")
       : this.state === "demo" ? "Demo board" + (this.node != null ? " · node " + this.node : "")
       : this.state === "audio" ? "Computer audio" + (this.node != null ? " · node " + this.node : "")
       : this.state === "lost" ? "Board disconnected" : "Not connected";
     $("btnConnect").hidden = this.connected;
+    $("btnNano").hidden = this.connected;
     $("btnAudio").hidden = this.connected;
     $("btnDisconnect").hidden = this.state !== "on" && this.state !== "audio";
     $("audioBanner").hidden = this.state !== "audio";
@@ -1330,6 +1592,7 @@ class Conn {
     $("demoBanner").hidden = this.state !== "demo";
     $("demoToggle").checked = this.state === "demo";
     $("btnConnect").disabled = !this.hasSerial;
+    $("btnNano").disabled = !this.hasSerial;
     this._renderMode();
     if (!skipCallback) this.onState(this.state);
   }
@@ -1392,6 +1655,25 @@ class Conn {
     this.link = link; this.state = "on"; this._render();
     this.log.add("connected to USB serial port at 115200 baud", "o");
     this._askInfo();
+  }
+  async connectNano() {
+    this._err("");
+    if (this.link) await this.disconnect(true);
+    const link = new NanoLink((l) => this._line(l), (r) => this._closed(r), this.audioOpts);
+    this.log.add("opening the Arduino Nano at 1,000,000 baud, waiting for its hello…", "o");
+    try {
+      await link.connect();
+    } catch (e) {
+      try { await link.disconnect(); } catch (_) { /* ignore */ }
+      if (e && e.name === "NotFoundError") { this._render(); return; }
+      this.state = "off"; this._render();
+      this._err("<b>Could not start the Arduino Nano.</b> Upload <span class=\"mono\">firmware/DuburiNano/DuburiNano.ino</span> to the Nano, " +
+        "close the Arduino IDE Serial Monitor, and try again. If the Nano is not in the list, install the CH340 driver and use a data USB cable. " +
+        "<span class=\"mono\">(" + esc(e && e.message ? e.message : e) + ")</span>");
+      return;
+    }
+    this.link = link; this.state = "on"; this._render();
+    this.log.add("connected to the Arduino Nano (" + link.board.fwLine + "); the modem runs in this page", "o");
   }
   async _askInfo() {
     await sleep(300); this.send("info");

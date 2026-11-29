@@ -167,6 +167,36 @@ receiver page-এ "clipping" দেখালে GAIN পিন GND-এ (50 dB) �
 5. Serial Monitor (115200, "Newline") খুলে দেখো: `INFO node=1 ... mode=air ...`। তারপর **Serial Monitor বন্ধ করো**,
    না হলে web page port খুলতে পারবে না।
 
+### 5.1 ESP32-এর বদলে Arduino Nano (`firmware/DuburiNano/`)
+
+Nano-র RAM মাত্র 2 KB আর float হিসাবের hardware নেই, অথচ receiver-এর লাগে ~45 KB। তাই Nano-তে পুরো modem
+চলে না। Nano শুধু দুটো কাজ করে: **A0-তে receiver-এর শব্দ মাপে** (সেকেন্ডে 38,461 বার, 10 bit) আর
+**D9-এ সুর বাজায়** (Timer1)। Decode আর packet বানানো চলে **PC-র page-এ** (`amcore.js`, ESP32-এর হুবহু একই code)।
+তাই Nano দিয়ে receive করতে PC-তে page খোলা থাকতে হয়। ROV-এর ভেতরে একা চলতে ESP32 লাগবে।
+
+**Wiring (ESP32-এর মতোই parts):**
+
+| Nano pin | কোথায় যায় |
+|---|---|
+| **D9** | 4.7 kΩ → (3.3 nF → GND) → 1 µF → volume trimmer → amplifier IN |
+| **A0** | 3.3 kΩ ← receiver OUT (MAX9814 OUT, বা LM358 preamp OUT); A0 থেকে 4.7 nF → GND |
+| **5V** | MAX9814 VDD (Nano-তে 5 V ঠিক আছে, output ~1.25 V-এ বসে থাকে) |
+| **GND** | Amplifier, receiver, সবার GND একসাথে |
+
+অন্য pin-এ লাগানো থাকলে sketch-এর উপরে `ADC_INPUT` (A0..A7) আর `TONE_ON_D10` (D9 বা D10) বদলাও।
+সুর শুধু **D9 বা D10** থেকে বের হয় (Timer1-এর pin)।
+
+**Upload:**
+1. Arduino IDE → Board: **Arduino Nano**। Upload না হলে Processor: **ATmega328P (Old Bootloader)**।
+2. `firmware/DuburiNano/DuburiNano.ino` upload করো। Serial Monitor খোলা রেখো না।
+3. Chrome-এ `sender.html` বা `receiver.html` → **Connect Nano** → Nano-র port (CH340 / USB Serial) বেছে নাও।
+   ~2 সেকেন্ড পর "Connected · Nano · node …" দেখাবে।
+4. Receiver-এ `stats` লিখলে `NANO ... overruns=0 bad_bytes=0` আসা উচিত। Page Nano-র আসল sample rate নিজে মেপে নেয়
+   (`fs_measured`), Nano-র crystal একটু ভুল হলেও চলে।
+
+Node: sender page = node 1, receiver page = node 2 (page-এর নিজের default)। USB-র গতি 1,000,000 baud। Mac-এ CH340 Nano
+port না দেখালে WCH-এর CH34x driver দাও।
+
 ---
 
 ## 6. Web page চালানো
