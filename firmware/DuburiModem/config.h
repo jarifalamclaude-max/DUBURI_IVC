@@ -16,9 +16,10 @@
  * AM_MODE_WATER : speaker in a sealed box + hydrophone, in a pool.
  *                 20 ms slots -> one packet = 1.28 s (original design).
  *                 Tones 3000..8750 Hz (same as AIR).
- * AM_MODE_LOW   : underwater with a receiver that hears high notes badly
+ * AM_MODE_LOW   : low band, for a receiver that hears high notes badly
  *                 (air microphone in a housing, CCTV pickup mic such as the
- *                 VB-SP06, large piezo). Tones 1500..4375 Hz, 125 Hz apart,
+ *                 VB-SP06, large piezo), in water or in air.
+ *                 Tones 1500..4375 Hz, 125 Hz apart, AIR timing:
  *                 40 ms slots -> one packet = 2.56 s. Run "probe" on the
  *                 sender and "spectrum on" on the receiver to see which band
  *                 your receiver hears best (docs/SERIAL_PROTOCOL.md).
@@ -44,10 +45,11 @@
 #define DEDUP_MS         15000/* same (src,seq) inside this time = repeat     */
 
 /* "msg" command: send every text packet this often (msghex brings its own).
- * Two copies help a lot underwater: the receiver adds up two damaged copies
- * of a packet ("combining") and often decodes them together. */
+ * Two copies help a lot in every mode: the receiver adds up two damaged
+ * copies of a packet ("combining") and often decodes them together.
+ * 1 = fastest (no second chance), 3 = safest. */
 #define WATER_TEXT_REPEATS  2
-#define AIR_TEXT_REPEATS    1
+#define AIR_TEXT_REPEATS    2
 #define LOW_TEXT_REPEATS    2
 
 /* Echo tail to ignore after our own transmission (per mode), and the gap
@@ -55,7 +57,7 @@
  * echoes last ~0.35 s, see sim/air_sim.py). */
 #define WATER_MUTE_TAIL_MS  120
 #define AIR_MUTE_TAIL_MS    300
-#define LOW_MUTE_TAIL_MS    300   /* low notes ring longer in a tank / pool */
+#define LOW_MUTE_TAIL_MS    300   /* low notes ring longer (room, tank, pool) */
 #define TEXT_GAP_MS         400
 
 /* ---- Heat protection ----------------------------------------------------
@@ -64,7 +66,8 @@
  * but a short message of up to BURST_S seconds can go out without pauses.
  * WATER: a sealed box cannot lose heat easily -> 50 %.
  * AIR  : needs far less volume (keep RV1 low) -> 75 %.
- * LOW  : underwater like WATER, but a packet lasts 2.56 s -> 50 %, 8 s.
+ * LOW  : may be used in water (sealed box) -> 50 % like WATER, but a packet
+ *        lasts 2.56 s -> 8 s burst.
  * Lower these if the speaker gets warm (guide, chapter 7). */
 #define WATER_TX_DUTY    0.50f
 #define WATER_BURST_S    6.0f

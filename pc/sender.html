@@ -14,7 +14,7 @@
   --good: #1d8a4a; --good-soft: #def3e6; --warn: #a86a0c; --warn-soft: #fbefd6;
   --bad: #c0362c; --bad-soft: #fbe1de; --demo: #6a4bc4; --demo-soft: #ece6fb;
   --hdr: #ffffff; --shadow: 0 1px 2px rgba(20,32,51,.06), 0 4px 14px rgba(20,32,51,.05);
-  --air: #2d7fd3; --water: #164a8a;
+  --air: #2d7fd3; --water: #164a8a; --low: #17705e;
   --chipL: 42%; --chipBgA: .14; --mono: ui-monospace, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
   color-scheme: light;
 }
@@ -27,7 +27,7 @@
     --good: #45c27a; --good-soft: #13301f; --warn: #e3a23b; --warn-soft: #362710;
     --bad: #f0675b; --bad-soft: #3a1714; --demo: #a68cf5; --demo-soft: #261d42;
     --hdr: #121922; --shadow: 0 1px 2px rgba(0,0,0,.3);
-    --air: #3b8fe6; --water: #2a64b8;
+    --air: #3b8fe6; --water: #2a64b8; --low: #2a9a80;
     --chipL: 70%; --chipBgA: .18;
     color-scheme: dark;
   }
@@ -133,11 +133,21 @@ footer { color: var(--faint); font-size: 12px; padding: 4px 22px 22px; }
 .segbtn:disabled { cursor: not-allowed; opacity: .55; }
 .segbtn.active[data-mode="air"] { background: var(--air); color: #fff; opacity: 1; }
 .segbtn.active[data-mode="water"] { background: var(--water); color: #fff; opacity: 1; }
+.segbtn.active[data-mode="low"] { background: var(--low); color: #fff; opacity: 1; }
 .segbtn.pending { outline: 2px dashed var(--faint); outline-offset: -4px; }
 #modeDesc { font-size: 14px; }
 #modeDesc b { font-weight: 700; }
 .modenote { margin-left: auto; color: var(--warn); font-size: 13px; font-weight: 600; }
 @media (max-width: 1040px) { main.grid { grid-template-columns: minmax(0, 1fr); } }
+@media (max-width: 560px) {
+  header.top, .modebar, .banner { margin-left: 12px; margin-right: 12px; }
+  header.top { padding: 10px 12px; margin: 0; }
+  main.grid { padding: 14px 12px 8px; }
+  .seg { width: 100%; }
+  .segbtn { flex: 1 1 0; flex-direction: column; align-items: center; gap: 0; padding: 6px 6px; text-align: center; }
+  .segbtn small { font-size: 11px; line-height: 1.2; }
+  .modenote { margin-left: 0; }
+}
 /* ===== COMMON CSS END ===== */
 
 /* ---- sender page ---- */
@@ -213,6 +223,10 @@ table.pk .fbits { font: 11.5px/1.5 var(--mono); }
 .errbox { margin-top: 10px; padding: 10px 12px; border-radius: 10px; background: var(--bad-soft); color: var(--bad); font-weight: 700; font-size: 14px; }
 .tools { display: flex; gap: 8px; flex-wrap: wrap; }
 #miniScopeWrap { margin-top: 12px; }
+.probebox { margin-top: 12px; padding: 10px 12px; border-radius: 10px; background: var(--soft); border: 1px solid var(--line); font-size: 14px; }
+.probebox .progress { margin: 8px 0 4px; }
+#probeText { font-weight: 600; }
+#probeText.good { color: var(--good); } #probeText.bad { color: var(--bad); }
 </style>
 </head>
 <body>
@@ -248,6 +262,7 @@ table.pk .fbits { font: 11.5px/1.5 var(--mono); }
   <div class="seg" role="group" aria-label="Medium (mode)">
     <button class="segbtn" id="modeAir" data-mode="air" disabled title="Speaker and microphone in a room">AIR <small>room</small></button>
     <button class="segbtn" id="modeWater" data-mode="water" disabled title="Speaker box and hydrophone in a pool">WATER <small>pool</small></button>
+    <button class="segbtn" id="modeLow" data-mode="low" disabled title="Low band 1.5–4.4 kHz (AIR timing) for microphones / hydrophones that hear high notes badly, in air or in water. Needs an ESP32 board (firmware 2.1+). Run the channel test to see which band your receiver hears best.">LOW <small>low band, 1.5–4.4 kHz</small></button>
   </div>
   <span id="modeDesc">Mode unknown · connect the board to see it.</span>
   <span class="modenote">Both boards must be in the same mode.</span>
@@ -268,10 +283,10 @@ table.pk .fbits { font: 11.5px/1.5 var(--mono); }
           <label class="field">Send to
             <select id="dst"></select>
           </label>
-          <label class="field">Repeat each packet
+          <label class="field" title="With 2× the receiver gets a second chance, and it can add up two damaged copies of a packet (combining) to decode it.">Repeat each packet
             <select id="rep">
               <option value="1">1× (fastest)</option>
-              <option value="2">2× (safer)</option>
+              <option value="2" selected>2× (safer, default)</option>
               <option value="3">3× (safest, slow)</option>
             </select>
           </label>
@@ -365,6 +380,12 @@ table.pk .fbits { font: 11.5px/1.5 var(--mono); }
         <button class="btn" id="btnTone" disabled title="Plays 5000 Hz for half a second">Tone test (5 kHz)</button>
         <button class="btn" id="btnSweep" disabled title="Plays all 24 tones, about 20 seconds">Sweep all 24 tones</button>
         <button class="btn" id="btnScope" disabled>Show mic bars</button>
+        <button class="btn" id="btnProbe" disabled title="Plays 19 test tones, 0.5 to 9.5 kHz (about 9 s). Press Start on the receiver page's Channel test card first.">Channel test</button>
+      </div>
+      <div id="probeBox" class="probebox" hidden>
+        <div id="probeText">—</div>
+        <div class="progress"><i id="probeBar"></i></div>
+        <div class="hint">Receiver page: <b>Channel test → Start</b> before this, then read its chart and advice (AIR / WATER band or LOW band).</div>
       </div>
       <div id="miniScopeWrap" hidden>
         <div class="scopebars" id="miniScope"></div>
@@ -798,20 +819,35 @@ if (typeof module !== "undefined" && module.exports) module.exports = AMCore;
 const AM = {
   PRE: [0, 14, 6, 22, 9, 17, 4, 21, 5, 11],
   NTONES: 24, F_TEXT: 0x2, F_FIRST: 0x8, F_LAST: 0x1, TEXT_MAX: 64, GAP_S: 0.40,
-  toneHz: (k) => 3000 + 250 * k,
-  /* default timing of each medium (the board's INFO line always wins) */
+  /* band of the connected board (INFO f0= df=, see setBand); tone k = f0 + df * k */
+  f0: 3000, df: 250,
+  toneHz: (k) => AM.f0 + AM.df * k,
+  /* default timing and band of each medium (the board's INFO line always wins).
+     LOW needs an ESP32 with firmware 2.1+; the in-page boards (demo, computer
+     audio, Nano) only know AIR and WATER and answer "mode low" with ERR. */
   MODES: {
-    air: { slot_ms: 40, pkt_ms: 2560, duty: 0.75, burst_s: 10.0, label: "AIR", what: "room: speaker → microphone" },
-    water: { slot_ms: 20, pkt_ms: 1280, duty: 0.50, burst_s: 6.0, label: "WATER", what: "pool: speaker box → hydrophone" },
+    air: { slot_ms: 40, pkt_ms: 2560, duty: 0.75, burst_s: 10.0, f0: 3000, df: 250, label: "AIR", what: "room: speaker → microphone" },
+    water: { slot_ms: 20, pkt_ms: 1280, duty: 0.50, burst_s: 6.0, f0: 3000, df: 250, label: "WATER", what: "pool: speaker box → hydrophone" },
+    low: { slot_ms: 40, pkt_ms: 2560, duty: 0.50, burst_s: 8.0, f0: 1500, df: 125, label: "LOW", what: "low band 1.5–4.4 kHz, for mics / hydrophones that hear high notes badly" },
   },
 };
-/* Timing from the board's INFO line. Before INFO arrives the mode is unknown and
-   AIR timing is assumed (assumed = true). */
+/* Timing and band from the board's INFO line. Before INFO arrives the mode is
+   unknown and AIR timing is assumed (assumed = true). */
 function linkParams(info) {
   const mode = info && AM.MODES[info.mode] ? info.mode : null;
   const d = AM.MODES[mode || "air"];
   const num = (k) => (info && info[k] !== undefined && !isNaN(parseFloat(info[k])) ? parseFloat(info[k]) : d[k]);
-  return { mode, assumed: !info, slot: num("slot_ms"), pkt: num("pkt_ms"), duty: num("duty"), burst: num("burst_s"), gap: AM.GAP_S };
+  return { mode, assumed: !info, slot: num("slot_ms"), pkt: num("pkt_ms"), duty: num("duty"), burst: num("burst_s"), gap: AM.GAP_S, f0: num("f0"), df: num("df") };
+}
+/* kHz label: 1500 -> "1.5", 3000 -> "3", 4375 -> "4.375" */
+const kHz = (hz) => String(+(hz / 1000).toFixed(3));
+/* Switch the tone labels (scope bars, piano roll) to another band. */
+function setBand(f0, df) {
+  if (f0 === AM.f0 && df === AM.df) return;
+  AM.f0 = f0; AM.df = df;
+  for (const e of document.querySelectorAll(".scopelabels")) e.innerHTML = scopeLabelsHtml();
+  for (const e of document.querySelectorAll(".scopebars")) e.querySelectorAll(".bar").forEach((b, i) => { b.title = `${AM.toneHz(i)} Hz`; });
+  window.dispatchEvent(new Event("duburi-band"));
 }
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const $ = (id) => document.getElementById(id);
@@ -910,9 +946,12 @@ function parseLine(raw) {
   }
   if (m.kind === "HEAT-GUARD") { const w = /wait\s+(\d+)\s*ms/.exec(line); m.f.ms = w ? w[1] : "0"; }
   if (m.kind === "SCOPE") m.vals = m.rest.split(/\s+/).filter((t) => /^-?\d+(\.\d+)?$/.test(t)).map(Number).slice(0, 24);
+  if (m.kind === "SPECTRUM") m.vals = (m.f.db || "").split(",").filter((t) => t !== "").map(Number);
   return m;
 }
-const STATUS_KINDS = new Set(["SCOPE", "STATS", "ADC", "LEVEL"]);
+const STATUS_KINDS = new Set(["SCOPE", "STATS", "ADC", "LEVEL", "SPECTRUM"]);
+/* The in-page boards below (demo, computer audio, Nano) run the AIR/WATER modem only. */
+const ESP32_ONLY = { low: "ERR LOW mode needs an ESP32 board (firmware 2.1 or newer)", test: "ERR the channel test (probe / spectrum) needs an ESP32 board (firmware 2.1 or newer)" };
 const qBand = (q) => (q >= 10 ? "good" : q >= 7 ? "warn" : "bad");
 const qWord = (q) => (q >= 10 ? "good" : q >= 7 ? "OK" : "weak");
 
@@ -1029,6 +1068,7 @@ class FakeBoard {
     if (c === "info") this.out(this.info());
     else if (c === "mode") {
       const m = (w[1] || "").toLowerCase();
+      if (m === "low") { this.out(ESP32_ONLY.low); this.out(this.info()); return; }
       if (m !== "air" && m !== "water") { this.out(`ERR usage: mode air|water (now ${this.mode})`); return; }
       if (this.hearing) this.out("ERR busy receiving, try again");
       else { this.mode = m; this.out(`MODE ${m} saved`); }
@@ -1046,6 +1086,8 @@ class FakeBoard {
       if (!bytes.length) { this.out("ERR empty message"); return; }
       if (bytes.length > 64) { this.out("ERR too long (max 64 bytes)"); return; }
       this.sendText(this.peer, 1, bytes);
+    } else if (c === "probe" || c === "spectrum") {
+      this.out(ESP32_ONLY.test);
     } else if (c === "scope") {
       const on = w[1] === "on" ? true : w[1] === "off" ? false : !this.scopeTimer;
       clearInterval(this.scopeTimer); this.scopeTimer = null;
@@ -1337,7 +1379,8 @@ class AudioBoard {
       for (let i = 0; i < h.length; i += 2) bytes.push(parseInt(h.substr(i, 2), 16));
       this._sendText(parseInt(w[1], 10), parseInt(w[2], 10), bytes);
     } else if (cmd === "mode") {
-      if (!AMCore.MODES[w[1]]) this.emit(`ERR usage: mode air|water (now ${this.mode})`);
+      if (w[1] === "low") this.emit(ESP32_ONLY.low);
+      else if (!AMCore.MODES[w[1]]) this.emit(`ERR usage: mode air|water (now ${this.mode})`);
       else if (this.rx && !this.rx.setMode(w[1])) this.emit("ERR busy receiving, try again");
       else this.mode = w[1];
       this.info();
@@ -1358,6 +1401,8 @@ class AudioBoard {
         this._later((at - this.ctx.currentTime) * 1000, () => this.emit(`SWEEP tone ${kk} = ${AMCore.toneHz(kk)} Hz`));
         at += 0.45;
       }
+    } else if (cmd === "probe" || cmd === "spectrum") {
+      this.emit(ESP32_ONLY.test);
     } else if (["on", "off", "toggle", "ping", "send"].includes(cmd)) {
       this.emit("ERR LED commands need two ESP32 boards (they wait for a reply). Send a text message instead.");
     } else {
@@ -1699,6 +1744,7 @@ class Conn {
       b.classList.toggle("pending", b.dataset.mode === this.pendingMode);
     }
     const lp = linkParams(this.info);
+    setBand(lp.f0, lp.df);
     const d = $("modeDesc");
     if (!c) d.innerHTML = "Mode unknown · connect the board (or use this computer's audio) to see it.";
     else if (this.pendingMode) d.innerHTML = `Switching to <b>${AM.MODES[this.pendingMode].label}</b>…`;
@@ -1815,7 +1861,7 @@ class Conn {
 }
 function scopeLabelsHtml() {
   let h = "";
-  for (let i = 0; i < 24; i++) h += `<span>${i % 4 === 0 ? (AM.toneHz(i) / 1000).toFixed(0) + "k" : ""}</span>`;
+  for (let i = 0; i < 24; i++) h += `<span>${i % 4 === 0 ? kHz(AM.toneHz(i)) + "k" : ""}</span>`;
   return h;
 }
 function renderScope(container, vals) {
@@ -1834,7 +1880,7 @@ function renderScope(container, vals) {
 /* =================== Sender page =================== */
 const PAL = [170, 28, 210, 330, 95, 265, 48, 0, 190, 300];
 const S = {
-  info: null, lastSeq: null, dstTouched: false,
+  info: null, lastSeq: null, dstTouched: false, probing: false, probeT: null,
   sending: false, n: 0, rep: 1, total: 0, watchdog: null,
   heatEnd: 0, heatTimer: null,
   roll: null, rollT0: 0, rollPkt: null, raf: 0, scopeOn: false, curSeq0: null,
@@ -1867,6 +1913,27 @@ $("btnSend").onclick = doSend;
 $("btnStop").onclick = () => { conn.send("!"); setStatus("Stop requested. The board stops after the current packet.", ""); };
 $("btnTone").onclick = () => conn.send("tone 5000 500");
 $("btnSweep").onclick = () => { conn.send("sweep"); setStatus("Sweep started: the board plays all 24 tones (about 20 s). Watch the tone bars on the receiver.", ""); };
+$("btnProbe").onclick = () => {
+  if (S.probing) { conn.send("!"); setProbe("Stop requested…", ""); return; }
+  if (!conn.connected || S.sending) return;
+  S.probing = true; conn.setBusy(true); updateButtons();
+  $("probeBox").hidden = false;
+  setProbe("Channel test: waiting for the board…", "");
+  $("probeBar").style.width = "0";
+  conn.send("probe");
+  armProbe(5);
+};
+function setProbe(text, cls) { $("probeText").textContent = text; $("probeText").className = cls || ""; }
+function armProbe(sec) {
+  clearTimeout(S.probeT);
+  S.probeT = setTimeout(() => endProbe("The board did not answer the channel test. It needs an ESP32 with DUBURI firmware 2.1 or newer.", "bad"), sec * 1000);
+}
+function endProbe(text, cls) {
+  clearTimeout(S.probeT); S.probeT = null;
+  if (!S.probing) return;
+  S.probing = false; conn.setBusy(false);
+  setProbe(text, cls); stopHeat(); updateButtons();
+}
 $("btnScope").onclick = () => {
   S.scopeOn = !S.scopeOn;
   conn.send(S.scopeOn ? "scope on" : "scope off");
@@ -1878,6 +1945,7 @@ $("miniScopeLabels").innerHTML = scopeLabelsHtml();
 function onState(st) {
   if (st !== "on" && st !== "demo" && st !== "audio") {
     if (S.sending) finishTx("Connection closed while sending.", "bad");
+    if (S.probing) endProbe("Connection closed during the channel test.", "bad");
     S.info = null; S.scopeOn = false;
     $("btnScope").textContent = "Show mic bars"; $("miniScopeWrap").hidden = true;
   }
@@ -1892,9 +1960,11 @@ function msgBytes() { return Array.from(utf8($("msg").value)); }
 function updateButtons() {
   const c = conn.connected, b = msgBytes();
   const okLen = b.length >= 1 && b.length <= AM.TEXT_MAX && !b.includes(0);
-  $("btnSend").disabled = !c || S.sending || !okLen;
+  $("btnSend").disabled = !c || S.sending || S.probing || !okLen;
   $("btnStop").disabled = !c || !S.sending;
-  for (const id of ["btnTone", "btnSweep", "btnScope"]) $(id).disabled = !c || S.sending;
+  for (const id of ["btnTone", "btnSweep", "btnScope"]) $(id).disabled = !c || S.sending || S.probing;
+  $("btnProbe").disabled = !c || S.sending;
+  $("btnProbe").textContent = S.probing ? "Stop channel test" : "Channel test";
   if (!S.sending) {
     if (!c) setStatus("Connect the board (or turn on Demo) to send.", "hint");
     else if (b.includes(0)) setStatus("The message contains a NUL character. Remove it.", "bad");
@@ -1987,7 +2057,7 @@ function armWatchdog(sec) {
 
 function doSend() {
   const b = msgBytes();
-  if (!conn.connected || S.sending || !b.length || b.length > AM.TEXT_MAX || b.includes(0)) return;
+  if (!conn.connected || S.sending || S.probing || !b.length || b.length > AM.TEXT_MAX || b.includes(0)) return;
   const dst = +$("dst").value, rep = +$("rep").value;
   const hex = b.map(hex2).join("");
   S.sending = true; S.n = 0; S.rep = rep; S.total = 0; S.curSeq0 = null; conn.setBusy(true);
@@ -2060,6 +2130,22 @@ function onLine(m) {
       armWatchdog(pktMs() / 1000 + 8);
       break;
     }
+    case "PROBE": {
+      const f = +m.f.f || 0, i = Math.round((f - 500) / 500) + 1;
+      if (!S.probing) { S.probing = true; conn.setBusy(true); updateButtons(); $("probeBox").hidden = false; }
+      stopHeat();
+      setProbe(`Channel test: tone ${i} of 19 · ${kHz(f)} kHz`, "");
+      $("probeBar").style.width = Math.max(0, Math.min(100, i / 19 * 100)) + "%";
+      armProbe(8);
+      break;
+    }
+    case "PROBEDONE":
+      $("probeBar").style.width = "100%";
+      endProbe(`Channel test done: ${m.f.n || 19} test tones played. Read the result on the receiver page.`, "good");
+      break;
+    case "PROBEABORT":
+      endProbe("Channel test stopped.", "bad");
+      break;
     case "HEAT-GUARD": {
       const ms = +m.f.ms || 0;
       S.heatEnd = performance.now() + ms;
@@ -2071,7 +2157,8 @@ function onLine(m) {
         if (left <= 0) stopHeat();
       };
       tick(); S.heatTimer = setInterval(tick, 100);
-      armWatchdog(ms / 1000 + 8);
+      if (S.probing) armProbe(ms / 1000 + 8);
+      else armWatchdog(ms / 1000 + 8);
       break;
     }
     case "TXDONE":
@@ -2090,6 +2177,7 @@ function onLine(m) {
       $("txErr").hidden = false;
       $("txErr").textContent = "Board error: " + t;
       if (S.sending) finishTx("Board error: " + t, "bad");
+      if (S.probing) endProbe("Board error: " + t, "bad");
       break;
     }
     case "SCOPE":
@@ -2121,7 +2209,7 @@ function drawRoll(finished) {
   g.globalAlpha = 1;
   g.fillStyle = muted; g.font = "11px system-ui, sans-serif"; g.textAlign = "right"; g.textBaseline = "middle";
   for (let k = 0; k < 24; k += 4) g.fillText((AM.toneHz(k) / 1000).toFixed(1) + " kHz", L - 6, T + (23 - k + 0.5) * rh);
-  g.fillText("8.75", L - 6, T + 0.5 * rh);
+  g.fillText(kHz(AM.toneHz(23)), L - 6, T + 0.5 * rh);
   g.textAlign = "left"; g.textBaseline = "alphabetic";
   const preLab = g.measureText("preamble (start)").width < cw * 10 - 4 ? "preamble (start)" : g.measureText("preamble").width < cw * 10 - 4 ? "preamble" : "start";
   g.fillStyle = pre; g.fillText(preLab, L + 2, T - 7);
@@ -2156,6 +2244,7 @@ function drawRoll(finished) {
   }
 }
 window.addEventListener("resize", () => drawRoll(performance.now() - S.rollT0 > 64 * slotMs()));
+window.addEventListener("duburi-band", () => drawRoll(performance.now() - S.rollT0 > 64 * slotMs()));
 matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => drawRoll(true));
 drawRoll(true);
 preview();

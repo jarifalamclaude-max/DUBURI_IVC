@@ -1,8 +1,9 @@
 /*
  * DuburiModem.ino - acoustic text/command link between two boards (ESP32).
  *                   AIR mode (speaker -> mic), WATER mode (speaker -> hydrophone)
- *                   or LOW mode (underwater, 1.5-4.4 kHz, for receivers that
- *                   hear high notes badly).
+ *                   or LOW mode (low band 1.5-4.4 kHz with the AIR timing, for
+ *                   microphones / hydrophones that hear high notes badly; works
+ *                   in air and in water).
  *
  * Board : "ESP32 Dev Module" (Arduino-ESP32 core 3.x, tested with 3.3.12)
  * Needs : no extra libraries.
