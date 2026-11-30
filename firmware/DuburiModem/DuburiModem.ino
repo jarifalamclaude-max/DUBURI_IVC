@@ -1,6 +1,8 @@
 /*
  * DuburiModem.ino - acoustic text/command link between two boards (ESP32).
- *                   AIR mode (speaker -> mic) or WATER mode (speaker -> hydrophone).
+ *                   AIR mode (speaker -> mic), WATER mode (speaker -> hydrophone)
+ *                   or LOW mode (underwater, 1.5-4.4 kHz, for receivers that
+ *                   hear high notes badly).
  *
  * Board : "ESP32 Dev Module" (Arduino-ESP32 core 3.x, tested with 3.3.12)
  * Needs : no extra libraries.
@@ -11,11 +13,13 @@
  *   msg <text>     send a text message (UTF-8, up to 64 bytes) to PEER_ID
  *   msghex D R H   send hex bytes H to node D, every packet R times (web pages)
  *   !              stop a message that is being sent
- *   mode air|water switch medium (saved in flash; both boards must match)
+ *   mode air|water|low  switch medium (saved in flash; both boards must match)
  *   info           one-line summary of this board
  *   on|off|toggle|ping [id]  LED commands (need two-way hardware, they wait for ACK)
  *   send C A [id]  send command number C (0..255) with argument A (0..255)
- *   sweep          play every tone once (frequency response test)
+ *   sweep          play every tone of the current mode once (frequency response test)
+ *   probe          channel test, sender side: 19 test tones 500..9500 Hz
+ *   spectrum [on|off]  channel test, receiver side: SNR per test frequency
  *   tone F MS      play F Hz for MS milliseconds
  *   scope [on|off] print per-tone levels every 0.25 s
  *   stats          counters, ADC level and measured sample rate
@@ -37,7 +41,7 @@
 #error "Install Arduino-ESP32 core 3.x (Tools > Board > Boards Manager > esp32 by Espressif)"
 #endif
 
-#define FW_VERSION "2.0"
+#define FW_VERSION "2.1"
 
 /* Command numbers (you can add your own: 10..255 are free) */
 enum {
@@ -53,13 +57,37 @@ enum {
 static Preferences g_prefs;
 static int g_mode = DEFAULT_MODE;
 
+/* Behaviour of each mode (config.h), indexed by AM_MODE_* */
+struct ModeCfg {
+  uint32_t mute_tail_ms;   /* echo tail ignored after our own sound */
+  float duty, burst_s;     /* heat guard */
+  int text_repeats;        /* copies of every packet for "msg" */
+};
+static const ModeCfg MODE_CFG[AM_NMODES] = {
+  {WATER_MUTE_TAIL_MS, WATER_TX_DUTY, WATER_BURST_S, WATER_TEXT_REPEATS},   /* AM_MODE_WATER */
+  {AIR_MUTE_TAIL_MS, AIR_TX_DUTY, AIR_BURST_S, AIR_TEXT_REPEATS},           /* AM_MODE_AIR   */
+  {LOW_MUTE_TAIL_MS, LOW_TX_DUTY, LOW_BURST_S, LOW_TEXT_REPEATS},           /* AM_MODE_LOW   */
+};
+static_assert(AM_MODE_WATER == 0 && AM_MODE_AIR == 1 && AM_MODE_LOW == 2 && AM_NMODES == 3,
+              "MODE_CFG rows must follow the AM_MODE_* numbers");
+
 static float slotS() { return am_mode_info(g_mode)->t_slot; }
 static uint32_t packetMs() { return (uint32_t)lrintf(AM_TOTAL_SLOTS * slotS() * 1000.0f); }
-static uint32_t muteTailMs() { return g_mode == AM_MODE_AIR ? AIR_MUTE_TAIL_MS : WATER_MUTE_TAIL_MS; }
+static uint32_t muteTailMs() { return MODE_CFG[g_mode].mute_tail_ms; }
 static uint32_t textGapMs() { return TEXT_GAP_MS; }
-static float txDuty() { return g_mode == AM_MODE_AIR ? AIR_TX_DUTY : WATER_TX_DUTY; }
-static float burstS() { return g_mode == AM_MODE_AIR ? AIR_BURST_S : WATER_BURST_S; }
+static float txDuty() { return MODE_CFG[g_mode].duty; }
+static float burstS() { return MODE_CFG[g_mode].burst_s; }
+static int textRepeats() { return MODE_CFG[g_mode].text_repeats; }
 static uint32_t ackTimeoutMs() { return packetMs() + TURNAROUND_MS + 1000; }
+/* Frequency of tone 0..23 in the current mode (Hz, rounded for the timer) */
+static uint32_t toneFreq(int tone) { return (uint32_t)lrintf(am_mode_tone_hz(g_mode, tone)); }
+
+/* "air" / "water" / "low" -> AM_MODE_*, anything else -> -1 */
+static int parseMode(const char *name) {
+  for (int m = 0; name && m < AM_NMODES; m++)
+    if (!strcmp(name, am_mode_info(m)->name)) return m;
+  return -1;
+}
 
 /* ------------------------------------------------------------------------ */
 /* Receiver task (core 0): ADC DMA -> modem core -> queue                     */
@@ -280,7 +308,7 @@ static void playTones(const uint8_t *tones, int count) {
   int64_t t0 = esp_timer_get_time() + 2000;
   waitUntil(t0);
   for (int i = 0; i < count; i++) {
-    ledcWriteTone(PIN_TX_AUDIO, (uint32_t)lrintf(am_tone_hz(tones[i])));
+    ledcWriteTone(PIN_TX_AUDIO, toneFreq(tones[i]));
     waitUntil(t0 + (int64_t)(i + 1) * slot_us);
   }
   ledcWrite(PIN_TX_AUDIO, 0);
@@ -340,6 +368,15 @@ static void setLed(bool on) {
   digitalWrite(PIN_LED, on ? HIGH : LOW);
 }
 
+/* " comb=2" / " comb=3" when the receiver recovered this packet by adding up
+ * damaged repeats, "" when it decoded alone. Goes at the end of TXT/RX/ACK. */
+static const char *combTag(const am_rx_result_t &r) {
+  static char tag[12];
+  if (!r.combined) return "";
+  snprintf(tag, sizeof(tag), " comb=%u", (unsigned)r.combined);
+  return tag;
+}
+
 static void printMsg(const am_text_msg_t &m) {
   static char line[400];
   am_text_format_msg(&m, line, sizeof(line));
@@ -360,7 +397,7 @@ static void handleText(const am_rx_result_t &r) {
   Serial.printf("TXT src=%d dst=%d seq=%d first=%d last=%d data=%02X", p.src, p.dst, p.seq,
                 (p.flags & AM_FLAG_FIRST) ? 1 : 0, (p.flags & AM_FLAG_LAST) ? 1 : 0, p.cmd);
   if (!((p.flags & AM_FLAG_LAST) && p.arg == 0)) Serial.printf("%02X", p.arg);
-  Serial.printf(" q=%.1f\n", r.q_db);
+  Serial.printf(" q=%.1f%s\n", r.q_db, combTag(r));
   for (int i = before; i < k; i++) printMsg(out[i]);
 }
 
@@ -389,11 +426,11 @@ static bool handlePacket(const am_rx_result_t &r, int wait_src, int wait_seq) {
     return false;
   }
   if (p.flags & AM_FLAG_IS_ACK) {
-    Serial.printf("ACK src=%d seq=%d cmd=%d state=%d q=%.1fdB\n", p.src, p.seq, p.cmd, p.arg, r.q_db);
+    Serial.printf("ACK src=%d seq=%d cmd=%d state=%d q=%.1fdB%s\n", p.src, p.seq, p.cmd, p.arg, r.q_db, combTag(r));
     return (p.src == wait_src && p.seq == wait_seq);
   }
-  Serial.printf("RX src=%d dst=%d seq=%d cmd=%d arg=%d flags=%X q=%.1fdB\n",
-                p.src, p.dst, p.seq, p.cmd, p.arg, p.flags, r.q_db);
+  Serial.printf("RX src=%d dst=%d seq=%d cmd=%d arg=%d flags=%X q=%.1fdB%s\n",
+                p.src, p.dst, p.seq, p.cmd, p.arg, p.flags, r.q_db, combTag(r));
 
   uint32_t now = millis();
   bool repeat = (g_last_seq[p.src] == p.seq) && (now - g_last_seq_ms[p.src] < DEDUP_MS);
@@ -471,9 +508,11 @@ static void sendCommand(int dst, uint8_t cmd, uint8_t arg) {
 /* Diagnostics                                                              */
 /* ------------------------------------------------------------------------ */
 static void printInfo() {
-  Serial.printf("INFO node=%d peer=%d fw=%s mode=%s text_max=%d slot_ms=%lu pkt_ms=%lu duty=%.2f burst_s=%.1f\n",
-                NODE_ID, PEER_ID, FW_VERSION, am_mode_info(g_mode)->name, AM_TEXT_MAX,
-                (unsigned long)lrintf(slotS() * 1000.0f), (unsigned long)packetMs(), txDuty(), burstS());
+  const am_mode_info_t *mi = am_mode_info(g_mode);
+  Serial.printf("INFO node=%d peer=%d fw=%s mode=%s text_max=%d slot_ms=%lu pkt_ms=%lu duty=%.2f burst_s=%.1f f0=%ld df=%ld\n",
+                NODE_ID, PEER_ID, FW_VERSION, mi->name, AM_TEXT_MAX,
+                (unsigned long)lrintf(slotS() * 1000.0f), (unsigned long)packetMs(), txDuty(), burstS(),
+                lrintf(mi->f0), lrintf(mi->df));
 }
 
 static void printStats() {
@@ -481,9 +520,9 @@ static void printStats() {
   am_stats_t s = g_rx.stats;
   float fs_used = g_rx.fs;
   xSemaphoreGive(g_rx_lock);
-  Serial.printf("STATS node=%d preambles=%lu ok=%lu crc_fail=%lu last_q=%.1fdB timing_adj=%.1f\n",
+  Serial.printf("STATS node=%d preambles=%lu ok=%lu crc_fail=%lu last_q=%.1fdB timing_adj=%.1f combined=%lu\n",
                 NODE_ID, (unsigned long)s.preambles, (unsigned long)s.packets_ok,
-                (unsigned long)s.crc_fail, s.last_q_db, s.last_timing_adj);
+                (unsigned long)s.crc_fail, s.last_q_db, s.last_timing_adj, (unsigned long)s.combined);
   Serial.printf("ADC fs_measured=%.1f fs_used=%.1f overflows=%lu clipped=%lu rx_cpu=%.0f%% peak=%.0f%% (want overflows=0, rx_cpu<70%%)\n",
                 g_fs_measured, fs_used, (unsigned long)g_adc_overflows, (unsigned long)s.clipped,
                 g_rx_cpu, g_rx_cpu_peak);
@@ -509,11 +548,12 @@ static void playTest(const uint8_t *t, int count) {
 static void doSweep() {
   int per = (int)lrintf(0.3f / slotS());          /* ~300 ms per tone */
   if (per > 16) per = 16;
-  Serial.println("SWEEP: each tone ~300 ms. Watch 'scope' on the other board.");
+  Serial.printf("SWEEP: mode %s, each tone ~300 ms. Watch 'scope' on the other board.\n",
+                am_mode_info(g_mode)->name);
   for (int i = 0; i < AM_NTONES; i++) {
     uint8_t t[16];
     for (int k = 0; k < per; k++) t[k] = (uint8_t)i;
-    Serial.printf("SWEEP tone %d = %.0f Hz\n", i, am_tone_hz(i));
+    Serial.printf("SWEEP tone %d = %lu Hz\n", i, (unsigned long)toneFreq(i));
     playTest(t, per);
     delay(150);
   }
@@ -536,6 +576,91 @@ static void doTone(int hz, int ms) {
   heatAdd(t0, esp_timer_get_time());
 }
 
+/* ------------------------------------------------------------------------ */
+/* Channel test: "probe" on the sender, "spectrum on" on the receiver       */
+/* ------------------------------------------------------------------------ */
+/* Fixed by docs/SERIAL_PROTOCOL.md (the web pages expect this timing). */
+#define PROBE_TONE_MS 300
+#define PROBE_GAP_MS  150
+#define SPECTRUM_MS   250
+
+static am_probe_t g_probe;       /* noise floor per test frequency (receiver) */
+static bool g_spectrum = false;
+
+static uint32_t probeFreq(int i) { return (uint32_t)lrintf(AM_PROBE_F0 + AM_PROBE_DF * (float)i); }
+
+/* Starts the spectrum with a fresh noise floor (learned over the next ~2 s). */
+static void spectrumStart() {
+  float f[AM_PROBE_N];
+  for (int i = 0; i < AM_PROBE_N; i++) f[i] = (float)probeFreq(i);
+  am_probe_init(&g_probe, f, AM_PROBE_N);
+  g_spectrum = true;
+}
+
+/* Prints one SPECTRUM line: SNR (dB, rounded, >= 0) at every test frequency.
+ * The probe reads the receiver's ring buffer, so it runs under g_rx_lock
+ * (19 Goertzel filters over one window: ~1-2 ms; the ADC buffer holds 164 ms). */
+static void printSpectrum() {
+  float db[AM_PROBE_N];
+  xSemaphoreTake(g_rx_lock, portMAX_DELAY);
+  am_probe_run(&g_probe, &g_rx, db);
+  xSemaphoreGive(g_rx_lock);
+  Serial.printf("SPECTRUM f0=%ld df=%ld db=", lrintf(AM_PROBE_F0), lrintf(AM_PROBE_DF));
+  for (int i = 0; i < AM_PROBE_N; i++) {
+    long v = lrintf(db[i]);
+    Serial.printf(i ? ",%ld" : "%ld", v < 0 ? 0L : v);
+  }
+  Serial.println();
+}
+
+/* Call often: prints SPECTRUM every SPECTRUM_MS while it is on. */
+static void pollSpectrum() {
+  static uint32_t t_last = 0;
+  if (!g_spectrum || millis() - t_last < SPECTRUM_MS) return;
+  t_last = millis();
+  printSpectrum();
+}
+
+/* Waits `ms` while a probe tone plays or between tones: watches for '!' and
+ * keeps our own spectrum going (one board can test itself). */
+static void probeWait(uint32_t ms) {
+  uint32_t t0 = millis();
+  while (millis() - t0 < ms && !g_abort) {
+    pollAbort();
+    pollSpectrum();
+    delay(2);
+  }
+}
+
+/* Plays one test tone; our own receiver is muted meanwhile. */
+static void playProbeTone(uint32_t hz) {
+  muteRx(PROBE_TONE_MS + 40 + muteTailMs());
+  ampEnable(true);
+  int64_t t0 = esp_timer_get_time();
+  ledcWriteTone(PIN_TX_AUDIO, hz);
+  probeWait(PROBE_TONE_MS);
+  ledcWrite(PIN_TX_AUDIO, 0);
+  ampEnable(false);
+  heatAdd(t0, esp_timer_get_time());
+}
+
+/* Channel test, sender side: the 19 test frequencies one after another. */
+static void doProbe() {
+  g_abort = false;
+  for (int i = 0; i < AM_PROBE_N; i++) {
+    pollAbort();
+    if (g_abort || !heatGuard(PROBE_TONE_MS / 1000.0f, true)) break;
+    Serial.printf("PROBE f=%lu\n", (unsigned long)probeFreq(i));
+    Serial.flush();
+    playProbeTone(probeFreq(i));
+    if (i < AM_PROBE_N - 1) probeWait(PROBE_GAP_MS);
+    if (g_abort) break;
+  }
+  if (g_abort) Serial.println("PROBEABORT");
+  else Serial.printf("PROBEDONE n=%d\n", AM_PROBE_N);
+  g_abort = false;
+}
+
 static bool setMode(int mode) {
   for (int tries = 0; tries < 400; tries++) {     /* wait up to ~4 s for a packet to finish */
     xSemaphoreTake(g_rx_lock, portMAX_DELAY);
@@ -552,8 +677,9 @@ static bool setMode(int mode) {
 }
 
 static void printHelp() {
-  Serial.println("Commands: msg <text> ; msghex <dst> <rep> <hex> ; ! ; mode air|water ; info ; "
-                 "on|off|toggle|ping [id] ; send <cmd> <arg> [id] ; sweep ; tone <Hz> <ms> ; scope [on|off] ; stats ; help");
+  Serial.println("Commands: msg <text> ; msghex <dst> <rep> <hex> ; ! ; mode air|water|low ; info ; "
+                 "on|off|toggle|ping [id] ; send <cmd> <arg> [id] ; sweep ; tone <Hz> <ms> ; scope [on|off] ; "
+                 "probe ; spectrum [on|off] ; stats ; help");
 }
 
 /* Checks and sends a text message given as raw bytes. */
@@ -581,7 +707,7 @@ static void startText(int dst, int repeats, const uint8_t *b, int len) {
 static void handleLine(char *line) {
   /* "msg <text>": everything after the first space is the message */
   if (!strncmp(line, "msg ", 4)) {
-    startText(PEER_ID, TEXT_REPEATS, (const uint8_t *)line + 4, (int)strlen(line + 4));
+    startText(PEER_ID, textRepeats(), (const uint8_t *)line + 4, (int)strlen(line + 4));
     return;
   }
   char *w = strtok(line, " \t");
@@ -596,8 +722,8 @@ static void handleLine(char *line) {
   } else if (!strcmp(w, "!")) {
     /* nothing is being sent right now */
   } else if (!strcmp(w, "mode")) {
-    int m = !a1 ? -1 : !strcmp(a1, "air") ? AM_MODE_AIR : !strcmp(a1, "water") ? AM_MODE_WATER : -1;
-    if (m < 0) Serial.printf("ERR usage: mode air|water (now %s)\n", am_mode_info(g_mode)->name);
+    int m = parseMode(a1);
+    if (m < 0) Serial.printf("ERR usage: mode air|water|low (now %s)\n", am_mode_info(g_mode)->name);
     else if (!setMode(m)) Serial.println("ERR busy receiving, try again");
     printInfo();
   } else if (!strcmp(w, "info")) printInfo();
@@ -609,7 +735,12 @@ static void handleLine(char *line) {
   else if (!strcmp(w, "sweep")) doSweep();
   else if (!strcmp(w, "tone") && a1 && a2) doTone(atoi(a1), atoi(a2));
   else if (!strcmp(w, "scope")) g_scope = a1 ? !strcmp(a1, "on") : !g_scope;
-  else if (!strcmp(w, "stats")) printStats();
+  else if (!strcmp(w, "probe")) doProbe();
+  else if (!strcmp(w, "spectrum")) {
+    bool on = a1 ? !strcmp(a1, "on") : !g_spectrum;
+    if (on) spectrumStart();
+    else g_spectrum = false;
+  } else if (!strcmp(w, "stats")) printStats();
   else printHelp();
 }
 
@@ -631,7 +762,7 @@ void setup() {
 
   g_prefs.begin("duburi", false);
   g_mode = g_prefs.getUChar("mode", (uint8_t)DEFAULT_MODE);
-  if (g_mode != AM_MODE_AIR && g_mode != AM_MODE_WATER) g_mode = DEFAULT_MODE;
+  if (g_mode < 0 || g_mode >= AM_NMODES) g_mode = DEFAULT_MODE;
 
   g_rx_lock = xSemaphoreCreateMutex();
   g_pkt_queue = xQueueCreate(8, sizeof(am_rx_result_t));
@@ -646,7 +777,7 @@ void setup() {
   g_heat_t = esp_timer_get_time();
 
   Serial.printf("\nDUBURI modem node %d ready. Mode %s, tones %.0f..%.0f Hz, packet %.2f s\n",
-                NODE_ID, am_mode_info(g_mode)->name, am_tone_hz(0), am_tone_hz(AM_NTONES - 1),
+                NODE_ID, am_mode_info(g_mode)->name, am_mode_tone_hz(g_mode, 0), am_mode_tone_hz(g_mode, AM_NTONES - 1),
                 packetMs() / 1000.0f);
   printInfo();
   printHelp();
@@ -683,6 +814,7 @@ void loop() {
     scope_ms = millis();
     printScope();
   }
+  pollSpectrum();
   pollEvents();
   pollPackets();
   delay(2);
