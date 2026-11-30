@@ -1984,6 +1984,209 @@ def build_rx_water_max9814():
     return s
 
 
+# ---------------------------------------------------------------------------
+# Receiver, ESP32 + VB-SP06 CCTV pickup mic (built-in preamp, 0-6 Vpp, 12 V).
+# The mic's line output is cut to ~1/5 and centred at ~1.3 V for the ESP32 ADC.
+# 12 V for the mic comes from a battery through a buck module (LM2596).
+# ---------------------------------------------------------------------------
+RXV_PARTS = [
+    ("C1", "mlcc", "1 µF", "105", {"1": "b10", "2": "b14"}),
+    ("R1", "resistor", "22 kΩ", ["red", "red", "orange", "gold"], {"1": "c14", "2": "c20"}),
+    ("C2", "disc", "3.3 nF", "332", {"1": "a20", "2": "TR2-21"}),
+    ("R2", "resistor", "15 kΩ", ["brown", "green", "orange", "gold"], {"1": "i20", "2": "BR2-26"}),
+    ("R3", "resistor", "10 kΩ", ["brown", "black", "orange", "gold"], {"1": "j20", "2": "BR1-23"}),
+]
+RXV_WIRES = [
+    ("MIC.OUT", "a10", "yellow", "mic audio out"),
+    ("MIC.GND", "TR2-11", "black", "mic ground"),
+    ("MIC.12V", "BUCK.OUT+", "red", "12 V for the mic (never on the breadboard)"),
+    ("BUCK.OUT−", "TR2-26", "black", "buck ground = common ground"),
+    ("BAT.+", "BUCK.IN+", "red", "battery + into the buck"),
+    ("BAT.−", "BUCK.IN−", "black", "battery − into the buck"),
+    ("ESP32.3V3", "BR2-2", "red", "3.3 V to the bottom + rail"),
+    ("ESP32.GND_R", "BR1-2", "black", "ground to the bottom − rail"),
+    ("BR1-3", "TR2-3", "black", "joins the top and bottom − rails"),
+    ("e20", "f20", "orange", "ADC node, top half to bottom half"),
+    ("g20", "ESP32.D34", "green", "to ADC GPIO34"),
+]
+RXV_OFF = ["ESP32.3V3", "ESP32.GND_R", "ESP32.D34", "MIC.OUT", "MIC.GND", "MIC.12V",
+           "BUCK.OUT+", "BUCK.OUT−", "BUCK.IN+", "BUCK.IN−", "BAT.+", "BAT.−"]
+RXV_NETS = [
+    {"MIC.OUT", "C1.1"},
+    {"C1.2", "R1.1"},
+    {"R1.2", "C2.1", "R2.1", "R3.1", "ESP32.D34"},               # ADC node, ~1.3 V
+    {"ESP32.3V3", "R2.2"},
+    {"ESP32.GND_R", "R3.2", "C2.2", "MIC.GND", "BUCK.OUT−"},     # GND
+    {"MIC.12V", "BUCK.OUT+"},
+    {"BAT.+", "BUCK.IN+"},
+    {"BAT.−", "BUCK.IN−"},                                        # IN− = OUT− inside the module
+]
+
+
+def vbsp06(s, x, y):
+    """Stainless CCTV pickup mic (side view) with its 3-wire cable. Returns wire tips."""
+    w, top = 120, y
+    gid = "ss%d" % len(s.defs)
+    s.defs.append(f'<linearGradient id="{gid}" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#8d939b"/>'
+                  f'<stop offset="0.45" stop-color="#eef0f2"/><stop offset="1" stop-color="#7d838b"/></linearGradient>')
+    s.rect("parts", x + 4, top + 6, w, 22, "#000", rx=6, extra='opacity="0.12"')
+    s.rect("parts", x, top, w, 22, f"url(#{gid})", "#6b7178", 1.2, rx=6)          # flange
+    s.circle("parts", x + w / 2, top + 7, 2.2, "#22262b")                          # sound hole
+    s.rect("parts", x + 6, top + 22, w - 12, 6, "#1e2226", rx=2)                    # rubber ring
+    s.rect("parts", x + 16, top + 28, w - 32, 78, f"url(#{gid})", "#6b7178", 1.2, rx=4)
+    for k in range(12):
+        yy = top + 32 + k * 6
+        s.line("parts", x + 17, yy, x + w - 17, yy, "#8a9098", 1)
+    s.rect("parts", x + 32, top + 106, w - 64, 14, f"url(#{gid})", "#6b7178", 1, rx=3)
+    s.text("labels", x + w / 2, top - 10, "VB-SP06 pickup mic", 12, "#1f2328", "middle", "bold")
+    cx = x + w / 2
+    pts = [(cx, top + 120), (cx, top + 150), (cx + 60, top + 150), (x + 230, top + 150)]
+    s.path("wires", rounded_path(pts, 18), stroke="#0d0d0d", sw=10)
+    s.path("wires", rounded_path(pts, 18), stroke="#2a2c30", sw=8)
+    bx, by = x + 230, top + 150
+    tips = {}
+    for k, (nm, col) in enumerate((("12V", "#e53935"), ("GND", "#2e2e2e"), ("OUT", "#f9d71c"))):
+        ty = by - 12 + k * 12
+        s.path("wires", f"M {bx:.1f} {by:.1f} C {bx + 14:.1f} {by:.1f} {bx + 10:.1f} {ty:.1f} {bx + 26:.1f} {ty:.1f}",
+               stroke=col, sw=4)
+        tips[nm] = (bx + 26, ty)
+    return tips
+
+
+def buck_module(s, x0, y0, w=210, h=104):
+    """LM2596 step-down module: OUT terminals on the left, IN on the right."""
+    s.rect("parts", x0 + 4, y0 + 6, w, h, "#000", rx=6, extra='opacity="0.13"')
+    s.rect("parts", x0, y0, w, h, "#1c5fb8", "#0f3a75", 1.4, rx=6)
+    s.circle("parts", x0 + w * 0.55, y0 + h * 0.55, 26, "#2b2b2b", "#111", 1)       # inductor
+    s.circle("parts", x0 + w * 0.55, y0 + h * 0.55, 15, "#b87333")
+    s.rect("parts", x0 + w * 0.22, y0 + 14, 22, 30, "#17191c", rx=3)                # LM2596
+    s.rect("parts", x0 + w * 0.73, y0 + 12, 20, 34, "#2f6fd6", "#173f80", 1, rx=2)  # trimmer
+    s.circle("parts", x0 + w * 0.73 + 10, y0 + 18, 4, "#d9b44a", "#8a6510", 1)
+    s.text("parts", x0 + w / 2, y0 + h - 8, "LM2596 buck · set OUT = 12.0 V", 9.5, "#ffffff", "middle", "bold")
+    pins = {}
+    for side, names in (("L", ("OUT+", "OUT−")), ("R", ("IN+", "IN−"))):
+        for k, nm in enumerate(names):
+            py = y0 + 26 + k * 34
+            px = x0 if side == "L" else x0 + w
+            s.rect("parts", px - (14 if side == "L" else 0), py - 9, 14, 18, "#2ba84a", "#156b2c", 1, rx=2)
+            s.circle("parts", px + (-7 if side == "L" else 7), py, 4.5, "#cfd3d8", "#7a8087", 1)
+            s.text("parts", px + (10 if side == "L" else -10), py + 4, nm, 9, "#ffffff",
+                   "start" if side == "L" else "end", "bold")
+            pins[nm] = (px + (-14 if side == "L" else 14), py)
+    return pins
+
+
+def battery_pack(s, x0, y0, w=170, h=78):
+    s.rect("parts", x0 + 4, y0 + 6, w, h, "#000", rx=8, extra='opacity="0.13"')
+    s.rect("parts", x0, y0, w, h, "#2c3036", "#111", 1.2, rx=8)
+    s.rect("parts", x0 + 8, y0 + 8, w - 16, 22, "#f0b429", rx=4)
+    s.text("parts", x0 + w / 2, y0 + 24, "BATTERY", 12, "#1f2328", "middle", "bold")
+    s.text("parts", x0 + w / 2, y0 + 48, "13–24 V DC", 12, "#ffffff", "middle", "bold")
+    s.text("parts", x0 + w / 2, y0 + 66, "e.g. ROV 4S LiPo 14.8 V", 9, "#c9ced4", "middle")
+    return {"+": (x0, y0 + 26), "−": (x0, y0 + 56)}
+
+
+def build_rx_vbsp06():
+    s = Svg(*CANVAS)
+    bb = Breadboard(BBX, BBY)
+    bb.draw(s)
+    title(s, "DUBURI text modem — RECEIVER, ESP32 + VB-SP06 pickup mic",
+          "Mic line out (0–6 Vpp) → 1 µF → 22 kΩ / (15 kΩ to 3V3, 10 kΩ to GND) → ESP32 D34.  "
+          "Mic 12 V from a battery through a buck module.")
+    info = draw_board_parts(s, bb, RXV_PARTS)
+    H = lambda h: bb.xy(h)
+    e = esp32(s, 70, BBY, highlight=("D34", "3V3", "GND"))
+
+    # mic, buck, battery
+    tips = vbsp06(s, 150, 108)
+    bk = buck_module(s, bb.cx(26) + 14, 104)
+    bat = battery_pack(s, 1420, 118)
+
+    # ESP32 to the bottom rails (no crossings: each pin goes straight to its rail)
+    b2, b1 = H("BR2-2"), H("BR1-2")
+    draw_wire(s, [e["3V3"], (420, e["3V3"][1]), (420, b2[1]), b2], "red")
+    draw_wire(s, [e["GND_R"], (430, e["GND_R"][1]), (430, b1[1]), b1], "black")
+    draw_wire(s, [H("BR1-3"), H("TR2-3")], "black")
+    draw_wire(s, [H("e20"), H("f20")], "orange", width=5)
+    g20 = H("g20")
+    xg = bb.cx(18.5)
+    draw_wire(s, orth(g20, [("h", xg), ("v", 784), ("h", 44), ("v", e["D34"][1])], e["D34"]), "green")
+
+    # mic wires: 12 V straight to the buck (never on the breadboard)
+    t12, tg, to = tips["12V"], tips["GND"], tips["OUT"]
+    op = bk["OUT+"]
+    draw_wire(s, [t12, (t12[0] + 10, t12[1]), (t12[0] + 10, 240), (op[0] - 40, 240), (op[0] - 40, op[1]), op],
+              "red", plug_start=False)
+    gt = H("TR2-11")
+    draw_wire(s, [tg, (gt[0], tg[1]), gt], "black", plug_start=False)
+    a10 = H("a10")
+    draw_wire(s, [to, (a10[0], to[1]), a10], "yellow", plug_start=False)
+    om = bk["OUT−"]
+    t26 = H("TR2-26")
+    draw_wire(s, [om, (om[0] - 20, om[1]), (om[0] - 20, 280), (t26[0], 280), t26], "black")
+    draw_wire(s, [bat["+"], (bat["+"][0] - 40, bat["+"][1]), (bk["IN+"][0] + 30, bk["IN+"][1]), bk["IN+"]], "red")
+    draw_wire(s, [bat["−"], (bat["−"][0] - 40, bat["−"][1]), (bk["IN−"][0] + 30, bk["IN−"][1]), bk["IN−"]], "black")
+
+    # callouts
+    c1, r1, c2, r2, r3 = (info[k] for k in ("C1", "R1", "C2", "R2", "R3"))
+    tag(s, bb.cx(8.5), bb.rowy("g") - 6, [("C1  1 µF",), ("ceramic, marked 105", "#57606a")], (c1[0], c1[1] + 6))
+    tag(s, bb.cx(15.5), bb.rowy("i") + 6, [("R1  22 kΩ",), ("red-red-orange-gold", "#57606a")], (r1[0], r1[1] + 7))
+    tag(s, bb.cx(25.5), bb.rowy("c") + 4, [("C2  3.3 nF",), ("marked 332, to GND", "#57606a")], (c2[0] + 6, c2[1] + 2))
+    tag(s, bb.cx(28), bb.rowy("h") - 4, [("R2  15 kΩ",), ("brown-green-orange-gold, to 3V3", "#57606a")],
+        (bb.cx(22), bb.rowy("j") + 14), w=196)
+    tag(s, bb.cx(12.5), bb.y + bb.h + 44, [("R3  10 kΩ",), ("brown-black-orange-gold, to GND", "#57606a")],
+        (bb.cx(21.2), bb.rowy("j") + 12), w=196)
+    s.text("labels", bb.cx(12.2), bb.rowy("TR1") - 19, "top − rail (blue) = GND · top + rail: not used", 10,
+           "#2f62c9", "start", "bold")
+    yb = bb.y + bb.h + 16
+    s.text("labels", bb.x + 8, yb, "bottom + rail (red) = 3V3 from ESP32 · bottom − rail (blue) = GND", 10, "#d93a32",
+           "start", "bold")
+    s.text("labels", 640, 800, "green wire: g20 → ESP32 D34 (GPIO34, ADC input)", 10.5, "#16733a", "middle", "bold")
+    s.text("labels", t12[0] + 30, 232, "red: mic +12 V → buck OUT+", 10, "#c62828", "start", "bold")
+
+    note_box(s, 1196, 300, 562, "Parts and holes (receiver, VB-SP06)", [
+        ["C1  1 µF  (105)", "b10 ↔ b14"],
+        ["R1  22 kΩ", "c14 ↔ c20"],
+        ["C2  3.3 nF  (332)", "a20 ↔ top − rail, col 21"],
+        ["jumper (orange)", "e20 → f20"],
+        ["R2  15 kΩ", "i20 ↔ bottom + rail, col 26"],
+        ["R3  10 kΩ", "j20 ↔ bottom − rail, col 23"],
+        ["ESP32 D34  (green)", "← g20"],
+        ["ESP32 3V3  (red)", "→ bottom + rail, col 2"],
+        ["ESP32 GND  (black)", "→ bottom − rail, col 2"],
+        ["jumper (black)", "bottom − col 3 → top − col 3"],
+        ["mic audio  (yellow)", "→ a10"],
+        ["mic GND  (black)", "→ top − rail, col 11"],
+        ["mic +12 V  (red)", "→ buck OUT+  (not the breadboard)"],
+        ["buck OUT−  (black)", "→ top − rail, col 26"],
+        ["battery + / −", "→ buck IN+ / IN−"],
+    ], size=11, lh=19, col2=200)
+    note_box(s, 1196, 660, 562, "Before you connect the mic", [
+        "1. Battery → buck only. Turn the buck's screw until a",
+        "   multimeter on OUT+/OUT− reads 12.0 V. Then the mic.",
+        "2. A buck only steps DOWN: battery must be 13–24 V.",
+        "   From USB 5 V use a boost module (MT3608) set to 12 V.",
+        "3. 12 V never goes on the breadboard rails or the ESP32.",
+        "4. Check your cable's colours with the seller's sheet",
+        "   (usually red +12 V, black GND, yellow/white audio).",
+    ], size=11.5, lh=20)
+    note_box(s, 440, 820, 724, "How the input works", [
+        "• C1 blocks the mic's DC. R1 with R2 ∥ R3 divides the swing by ~5:",
+        "  6 Vpp → ~1.2 Vpp, sitting at 3.3 × 10/(10+15) ≈ 1.3 V (ADC range 0.15–2.45 V).",
+        "• C2 with ~4.7 kΩ is the anti-alias filter (≈10 kHz).",
+        "• Keep the buck away from the audio wires; a 100 µF across the mic's 12 V helps.",
+    ], size=11.5, lh=20)
+    port = laptop(s, 40, 838, "file:///.../pc/receiver.html",
+                  [("DUBURI Receiver", 13, "#1f2328", "bold"),
+                   ("Connect board · node 2", 10, "#24292f", "normal"),
+                   ("From node 1:  Hello", 9, "#1a7f37", "normal"),
+                   ("SCOPE  ▂▃▅▇▅▃▂▁", 9, "#0b6bcb", "normal")], w=290)
+    usb_cable(s, [e["USB"], (e["USB"][0], 812), (port[0] + 26, 812), (port[0] + 26, port[1]),
+                  (port[0], port[1])])
+    s.text("labels", 196, 830, "USB cable (data + power for ESP32)", 10, "#57606a", "middle")
+    return s
+
+
 # ===========================================================================
 # Placement table (markdown)
 # ===========================================================================
@@ -2245,12 +2448,14 @@ def main():
     check_rail_830()
     check(RXW_PARTS, RXW_WIRES, RXW_OFF, RXW_NETS, "receiver WATER", board=board_830())
     check(RXM_PARTS, RXM_WIRES, RXM_OFF, RXM_NETS, "receiver WATER (MAX9814)")
+    check(RXV_PARTS, RXV_WIRES, RXV_OFF, RXV_NETS, "receiver ESP32 + VB-SP06 mic")
 
     jobs = []
     for name, builder in (("tx_wiring", build_tx), ("rx_wiring", build_rx),
                           ("system_overview", build_overview),
                           ("tx_water_wiring", build_tx_water), ("rx_water_wiring", build_rx_water),
-                          ("rx_water_max9814_wiring", build_rx_water_max9814)):
+                          ("rx_water_max9814_wiring", build_rx_water_max9814),
+                          ("rx_vbsp06_wiring", build_rx_vbsp06)):
         s = builder()
         p = os.path.join(HERE, name + ".svg")
         with open(p, "w", encoding="utf-8") as f:
