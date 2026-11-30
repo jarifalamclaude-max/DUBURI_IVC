@@ -1,0 +1,26 @@
+mic roll-off 1500 Hz, self-noise 90 dB, 20 m, SL 132.6, 1 copy :  WATER 15/16   LOW 16/16
+mic roll-off 1500 Hz, self-noise 90 dB, 20 m, SL 132.6, 2 copies:  WATER 16/16   LOW 16/16
+mic roll-off 1500 Hz, self-noise 90 dB, 20 m, SL 122.6, 1 copy :  WATER 12/16   LOW 16/16
+mic roll-off 1500 Hz, self-noise 90 dB, 20 m, SL 122.6, 2 copies:  WATER 15/16   LOW 16/16
+mic roll-off 1500 Hz, self-noise 90 dB, 20 m, SL 112.6, 1 copy :  WATER  0/16   LOW 16/16
+mic roll-off 1500 Hz, self-noise 90 dB, 20 m, SL 112.6, 2 copies:  WATER  1/16 (combined 1)   LOW 16/16
+mic roll-off 1500 Hz, self-noise 90 dB, 20 m, SL 107.6, 1 copy :  WATER  0/16   LOW 14/16
+mic roll-off 1500 Hz, self-noise 90 dB, 20 m, SL 107.6, 2 copies:  WATER  0/16   LOW 16/16
+mic roll-off 2500 Hz, self-noise 90 dB, 20 m, SL 132.6, 1 copy :  WATER 15/16   LOW 16/16
+mic roll-off 2500 Hz, self-noise 90 dB, 20 m, SL 132.6, 2 copies:  WATER 16/16   LOW 16/16
+mic roll-off 2500 Hz, self-noise 90 dB, 20 m, SL 122.6, 1 copy :  WATER 16/16   LOW 16/16
+mic roll-off 2500 Hz, self-noise 90 dB, 20 m, SL 122.6, 2 copies:  WATER 16/16   LOW 16/16
+mic roll-off 2500 Hz, self-noise 90 dB, 20 m, SL 112.6, 1 copy :  WATER 13/16   LOW 16/16
+mic roll-off 2500 Hz, self-noise 90 dB, 20 m, SL 112.6, 2 copies:  WATER 14/16   LOW 16/16
+mic roll-off 2500 Hz, self-noise 90 dB, 20 m, SL 107.6, 1 copy :  WATER  3/16   LOW 16/16
+mic roll-off 2500 Hz, self-noise 90 dB, 20 m, SL 107.6, 2 copies:  WATER  7/16 (combined 3)   LOW 16/16
+mic roll-off 4000 Hz, self-noise 90 dB, 20 m, SL 132.6, 1 copy :  WATER 16/16   LOW 16/16
+mic roll-off 4000 Hz, self-noise 90 dB, 20 m, SL 132.6, 2 copies:  WATER 16/16   LOW 16/16
+mic roll-off 4000 Hz, self-noise 90 dB, 20 m, SL 122.6, 1 copy :  WATER 16/16   LOW 16/16
+mic roll-off 4000 Hz, self-noise 90 dB, 20 m, SL 122.6, 2 copies:  WATER 16/16   LOW 16/16
+mic roll-off 4000 Hz, self-noise 90 dB, 20 m, SL 112.6, 1 copy :  WATER 16/16   LOW 16/16
+mic roll-off 4000 Hz, self-noise 90 dB, 20 m, SL 112.6, 2 copies:  WATER 16/16   LOW 16/16
+mic roll-off 4000 Hz, self-noise 90 dB, 20 m, SL 107.6, 1 copy :  WATER 15/16   LOW 16/16
+mic roll-off 4000 Hz, self-noise 90 dB, 20 m, SL 107.6, 2 copies:  WATER 16/16   LOW 16/16
+
+[exited with code 0]
