@@ -2187,6 +2187,186 @@ def build_rx_vbsp06():
     return s
 
 
+# ---------------------------------------------------------------------------
+# Receiver, ESP32 + VB-SP06 + LM386 module. The 22 nF in series with the
+# module's 10 k volume pot is a high-pass (~720 Hz): pump/flow hum is cut
+# BEFORE the x200 LM386, so it cannot overload it and bury the tones.
+# The LM386 runs from the same 12 V as the mic (module: 4-12 V); its output
+# goes through the same 1 uF / 22 k / 15 k / 10 k network as before.
+# ---------------------------------------------------------------------------
+RXL_PARTS = RXV_PARTS
+RXL_WIRES = [
+    ("MIC.OUT", "C0.1", "yellow", "mic audio into the 22 nF high-pass"),
+    ("C0.2", "LM.IN", "yellow", "high-passed audio to the LM386 input (volume pot)"),
+    ("MIC.GND", "LM.GND1", "black", "mic ground at the LM386 module"),
+    ("LM.GND2", "TR2-4", "black", "LM386 ground to the top − rail"),
+    ("MIC.12V", "BUCK.OUT+", "red", "12 V for the mic (never on the breadboard)"),
+    ("LM.VCC", "BUCK.OUT+", "red", "12 V for the LM386 module (4-12 V)"),
+    ("LM.OUT", "a10", "white", "amplified audio to the input network"),
+    ("BUCK.OUT−", "TR2-26", "black", "buck ground = common ground"),
+    ("BAT.+", "BUCK.IN+", "red", "battery + into the buck"),
+    ("BAT.−", "BUCK.IN−", "black", "battery − into the buck"),
+    ("ESP32.3V3", "BR2-2", "red", "3.3 V to the bottom + rail"),
+    ("ESP32.GND_R", "BR1-2", "black", "ground to the bottom − rail"),
+    ("BR1-3", "TR2-3", "black", "joins the top and bottom − rails"),
+    ("e20", "f20", "orange", "ADC node, top half to bottom half"),
+    ("g20", "ESP32.D34", "green", "to ADC GPIO34"),
+]
+RXL_OFF = ["ESP32.3V3", "ESP32.GND_R", "ESP32.D34", "MIC.OUT", "MIC.GND", "MIC.12V", "C0.1", "C0.2",
+           "LM.IN", "LM.GND1", "LM.GND2", "LM.VCC", "LM.OUT", "LM.OGND",
+           "BUCK.OUT+", "BUCK.OUT−", "BUCK.IN+", "BUCK.IN−", "BAT.+", "BAT.−"]
+RXL_MULTI = {"BUCK.OUT+": 2}
+RXL_NETS = [
+    {"MIC.OUT", "C0.1"},
+    {"C0.2", "LM.IN"},
+    {"MIC.GND", "LM.GND1"},                                      # GND on the module
+    {"LM.GND2", "ESP32.GND_R", "R3.2", "C2.2", "BUCK.OUT−"},     # common GND
+    {"MIC.12V", "LM.VCC", "BUCK.OUT+"},
+    {"LM.OUT", "C1.1"},
+    {"C1.2", "R1.1"},
+    {"R1.2", "C2.1", "R2.1", "R3.1", "ESP32.D34"},               # ADC node, ~1.3 V
+    {"ESP32.3V3", "R2.2"},
+    {"BAT.+", "BUCK.IN+"},
+    {"BAT.−", "BUCK.IN−"},
+    {"LM.OGND"},                                                 # 2nd output screw: not needed
+]
+
+
+def lm386_module(s, x0, y0, w=210, h=120):
+    """LM386 module (blue). Header on the bottom-left: GND, IN, GND; VCC on top;
+    output screw terminal on the bottom-right: OUT, GND."""
+    s.rect("parts", x0 + 4, y0 + 6, w, h, "#000", rx=6, extra='opacity="0.13"')
+    s.rect("parts", x0, y0, w, h, "#1f4fa8", "#10306b", 1.4, rx=6)
+    s.rect("parts", x0 + 70, y0 + 46, 34, 26, "#17191c", rx=2)                       # LM386 chip
+    s.text("parts", x0 + 87, y0 + 63, "LM386", 7.5, "#c9ced4", "middle", "bold")
+    s.circle("parts", x0 + 38, y0 + 50, 16, "#f2f3f5", "#8a9098", 1.2)                # volume pot
+    s.circle("parts", x0 + 38, y0 + 50, 6, "#2f6fd6")
+    s.circle("parts", x0 + 150, y0 + 48, 15, "#20242a", "#000", 1)                    # 220 uF
+    s.text("parts", x0 + 10, y0 + 30, "LM386 module  (x200, 4–12 V)", 10, "#ffffff", "start", "bold")
+    s.text("parts", x0 + 38, y0 + 82, "volume", 8, "#dfe6f2", "middle")
+    pins = {}
+    for nm, px in (("GND1", x0 + 20), ("IN", x0 + 40), ("GND2", x0 + 60)):
+        s.rect("parts", px - 5.5, y0 + h - 4, 11, 11, "#d8a62a", "#8a6510", 0.8, rx=1.5)
+        s.text("parts", px, y0 + h - 10, "GND" if nm.startswith("GND") else nm, 8, "#ffffff", "middle", "bold")
+        pins[nm] = (px, y0 + h + 7)
+    s.rect("parts", x0 + 114, y0 - 7, 11, 11, "#d8a62a", "#8a6510", 0.8, rx=1.5)
+    s.text("parts", x0 + 132, y0 + 12, "VCC", 8, "#ffffff", "start", "bold")
+    pins["VCC"] = (x0 + 120, y0 - 7)
+    for nm, px in (("OUT", x0 + 160), ("OGND", x0 + 186)):
+        s.rect("parts", px - 11, y0 + h - 18, 22, 22, "#2ba84a", "#156b2c", 1, rx=2)
+        s.circle("parts", px, y0 + h - 7, 5, "#cfd3d8", "#7a8087", 1)
+        s.text("parts", px, y0 + h - 24, "OUT" if nm == "OUT" else "GND", 8, "#ffffff", "middle", "bold")
+        pins[nm] = (px, y0 + h + 4)
+    return pins
+
+
+def build_rx_vbsp06_lm386():
+    s = Svg(*CANVAS)
+    bb = Breadboard(BBX, BBY)
+    bb.draw(s)
+    title(s, "DUBURI text modem — RECEIVER, ESP32 + VB-SP06 + LM386",
+          "Mic → 22 nF high-pass → LM386 (volume pot) → 1 µF → 22 kΩ / (15 kΩ to 3V3, 10 kΩ to GND) → ESP32 D34.  "
+          "Mic and LM386 on 12 V from the buck.")
+    info = draw_board_parts(s, bb, RXL_PARTS)
+    H = lambda h: bb.xy(h)
+    e = esp32(s, 70, BBY, highlight=("D34", "3V3", "GND"))
+    tips = vbsp06(s, 150, 108)
+    lm = lm386_module(s, 500, 112)
+    bk = buck_module(s, bb.cx(26) + 14, 104)
+    bat = battery_pack(s, 1420, 118)
+
+    b2, b1 = H("BR2-2"), H("BR1-2")
+    draw_wire(s, [e["3V3"], (420, e["3V3"][1]), (420, b2[1]), b2], "red")
+    draw_wire(s, [e["GND_R"], (430, e["GND_R"][1]), (430, b1[1]), b1], "black")
+    draw_wire(s, [H("BR1-3"), H("TR2-3")], "black")
+    draw_wire(s, [H("e20"), H("f20")], "orange", width=5)
+    g20 = H("g20")
+    draw_wire(s, orth(g20, [("h", bb.cx(18.5)), ("v", 784), ("h", 44), ("v", e["D34"][1])], e["D34"]), "green")
+
+    t12, tg, to = tips["12V"], tips["GND"], tips["OUT"]
+    op = bk["OUT+"]
+    # mic +12 V and LM386 VCC both from the buck (12 V never on the breadboard)
+    draw_wire(s, [t12, (t12[0] + 10, t12[1]), (t12[0] + 10, 90), (op[0] - 12, 90), (op[0] - 12, op[1] - 4), op],
+              "red", plug_start=False)
+    vc = lm["VCC"]
+    draw_wire(s, [vc, (vc[0], 100), (op[0] - 26, 100), (op[0] - 26, op[1] + 4), op], "red")
+    # mic ground to the module, module ground to the rail
+    g1 = lm["GND1"]
+    draw_wire(s, [tg, (g1[0], tg[1]), g1], "black", plug_start=False)
+    g2, t4 = lm["GND2"], H("TR2-4")
+    draw_wire(s, [g2, (g2[0], 300), (t4[0], 300), t4], "black")
+    # mic audio -> 22 nF -> LM386 IN
+    ci = lm["IN"]
+    c0a, c0b = (408, to[1]), (430, to[1])
+    draw_wire(s, [to, c0a], "yellow", plug_start=False, plug_end=False)
+    disc_cap(s, c0a, c0b, "223")
+    draw_wire(s, [c0b, (ci[0], to[1]), ci], "yellow", plug_start=False)
+    # LM386 OUT -> a10
+    lo, a10 = lm["OUT"], H("a10")
+    draw_wire(s, [lo, (lo[0], 262), (a10[0], 262), a10], "white")
+    om, t26 = bk["OUT−"], H("TR2-26")
+    draw_wire(s, [om, (om[0] - 20, om[1]), (om[0] - 20, 280), (t26[0], 280), t26], "black")
+    draw_wire(s, [bat["+"], (bat["+"][0] - 40, bat["+"][1]), (bk["IN+"][0] + 30, bk["IN+"][1]), bk["IN+"]], "red")
+    draw_wire(s, [bat["−"], (bat["−"][0] - 40, bat["−"][1]), (bk["IN−"][0] + 30, bk["IN−"][1]), bk["IN−"]], "black")
+
+    c1, r1, c2 = info["C1"], info["R1"], info["C2"]
+    tag(s, 345, 182, [("C0  22 nF",), ("marked 223", "#57606a")], (419, to[1] - 6), w=118)
+    tag(s, bb.cx(8.5), bb.rowy("g") - 6, [("C1  1 µF",), ("ceramic, marked 105", "#57606a")], (c1[0], c1[1] + 6))
+    tag(s, bb.cx(15.5), bb.rowy("i") + 6, [("R1  22 kΩ",), ("red-red-orange-gold", "#57606a")], (r1[0], r1[1] + 7))
+    tag(s, bb.cx(25.5), bb.rowy("c") + 4, [("C2  3.3 nF",), ("marked 332, to GND", "#57606a")], (c2[0] + 6, c2[1] + 2))
+    tag(s, bb.cx(28), bb.rowy("h") - 4, [("R2  15 kΩ",), ("brown-green-orange-gold, to 3V3", "#57606a")],
+        (bb.cx(22), bb.rowy("j") + 14), w=196)
+    tag(s, bb.cx(12.5), bb.y + bb.h + 44, [("R3  10 kΩ",), ("brown-black-orange-gold, to GND", "#57606a")],
+        (bb.cx(21.2), bb.rowy("j") + 12), w=196)
+    yb = bb.y + bb.h + 16
+    s.text("labels", bb.x + 8, yb, "bottom + rail (red) = 3V3 from ESP32 · bottom − rail (blue) = GND", 10, "#d93a32",
+           "start", "bold")
+    s.text("labels", bb.cx(12.2), bb.rowy("TR1") - 19, "top − rail = GND · top + rail: not used", 10, "#2f62c9",
+           "start", "bold")
+    s.text("labels", 640, 800, "green wire: g20 → ESP32 D34 (GPIO34, ADC input)", 10.5, "#16733a", "middle", "bold")
+
+    note_box(s, 1196, 300, 562, "Parts and connections (VB-SP06 + LM386)", [
+        ["C0  22 nF  (223)", "mic audio → C0 → LM386 IN"],
+        ["LM386 module", "VCC 12 V (buck), GND ×2, IN, OUT"],
+        ["LM386 OUT  (white)", "→ a10"],
+        ["C1  1 µF  (105)", "b10 ↔ b14"],
+        ["R1  22 kΩ", "c14 ↔ c20"],
+        ["C2  3.3 nF  (332)", "a20 ↔ top − rail, col 21"],
+        ["jumper (orange)", "e20 → f20"],
+        ["R2  15 kΩ / R3  10 kΩ", "i20 → + rail col 26 / j20 → − rail col 23"],
+        ["ESP32 D34  (green)", "← g20"],
+        ["ESP32 3V3 / GND", "→ bottom + / − rail, col 2"],
+        ["mic GND / LM386 GND", "module GND pin / top − rail col 4"],
+        ["mic +12 V, LM386 VCC", "→ buck OUT+ (not the breadboard)"],
+        ["buck OUT−  (black)", "→ top − rail, col 26"],
+    ], size=11, lh=19, col2=226)
+    note_box(s, 1196, 622, 562, "Setting it up", [
+        "1. Buck → 12.0 V on a multimeter first, then mic + LM386.",
+        "2. LM386 volume pot almost at minimum. Raise it while a",
+        "   tone plays until stats LEVEL rms is 50–300 and",
+        "   min > 100, max < 3900 (never let it clip).",
+        "3. The 22 nF stops pump / flow hum (< ~700 Hz) before",
+        "   it can overload the x200 LM386.",
+        "4. Pins differ between LM386 boards: follow the silkscreen.",
+        "5. Underwater: channel test → use WATER or LOW mode.",
+    ], size=11.5, lh=20)
+    note_box(s, 440, 820, 724, "Why this order", [
+        "• Mic (line level) → high-pass → LM386: only the tone band is amplified.",
+        "• The 1 µF / 22 kΩ / 15 kΩ / 10 kΩ network divides by ~4.7 and centres the",
+        "  signal at ~1.3 V: even a clipping LM386 (±5.5 V) stays inside 0.14–2.5 V.",
+        "• 12 V only goes to the mic and the LM386 — never to the ESP32 or the rails.",
+    ], size=11.5, lh=20)
+    port = laptop(s, 40, 838, "file:///.../pc/receiver.html",
+                  [("DUBURI Receiver", 13, "#1f2328", "bold"),
+                   ("Connect board · mode LOW", 10, "#24292f", "normal"),
+                   ("From node 1:  Hello", 9, "#1a7f37", "normal"),
+                   ("Channel test ▂▅▇▅▂▁▁", 9, "#0b6bcb", "normal")], w=290)
+    usb_cable(s, [e["USB"], (e["USB"][0], 812), (port[0] + 26, 812), (port[0] + 26, port[1]),
+                  (port[0], port[1])])
+    s.text("labels", 196, 830, "USB cable (data + power for ESP32)", 10, "#57606a", "middle")
+    return s
+
+
 # ===========================================================================
 # Placement table (markdown)
 # ===========================================================================
@@ -2449,13 +2629,15 @@ def main():
     check(RXW_PARTS, RXW_WIRES, RXW_OFF, RXW_NETS, "receiver WATER", board=board_830())
     check(RXM_PARTS, RXM_WIRES, RXM_OFF, RXM_NETS, "receiver WATER (MAX9814)")
     check(RXV_PARTS, RXV_WIRES, RXV_OFF, RXV_NETS, "receiver ESP32 + VB-SP06 mic")
+    check(RXL_PARTS, RXL_WIRES, RXL_OFF, RXL_NETS, "receiver ESP32 + VB-SP06 + LM386", multi=RXL_MULTI)
 
     jobs = []
     for name, builder in (("tx_wiring", build_tx), ("rx_wiring", build_rx),
                           ("system_overview", build_overview),
                           ("tx_water_wiring", build_tx_water), ("rx_water_wiring", build_rx_water),
                           ("rx_water_max9814_wiring", build_rx_water_max9814),
-                          ("rx_vbsp06_wiring", build_rx_vbsp06)):
+                          ("rx_vbsp06_wiring", build_rx_vbsp06),
+                          ("rx_vbsp06_lm386_wiring", build_rx_vbsp06_lm386)):
         s = builder()
         p = os.path.join(HERE, name + ".svg")
         with open(p, "w", encoding="utf-8") as f:

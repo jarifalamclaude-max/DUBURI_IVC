@@ -13,11 +13,16 @@ prints human-readable text).
 | `msg <text>` | Send the rest of the line (raw UTF-8 bytes) as a text message to `PEER_ID`. |
 | `msghex <dst> <repeats> <hex>` | Send bytes given as hex (`48656C6C6F`) to node `dst` (1..15, 15 = all), each packet sent `repeats` times (1..3). This is what the web pages use. |
 | `!` | Abort a text message that is being sent (checked between packets). |
-| `mode air` / `mode water` | Switch the medium. Saved in flash. Board answers with `INFO`. Both boards must use the same mode. |
+| `mode air` / `mode water` / `mode low` | Switch the mode. Saved in flash. Board answers with `INFO`. Both boards must use the same mode. WATER: 3000–8750 Hz, 20 ms slots. AIR: 3000–8750 Hz, 40 ms slots. LOW: 1500–4375 Hz (125 Hz apart), 40 ms slots, for microphones/hydrophones that hear high notes badly (air or water). |
 | `scope on` / `scope off` / `scope` | Start / stop / toggle `SCOPE` lines every 0.25 s. |
 | `stats` | Board answers with `STATS`, `ADC`, `LEVEL` lines. |
 | `on [id]`, `off [id]`, `toggle [id]`, `ping [id]`, `send C A [id]` | Old ROV commands (LED etc.). They wait for an ACK, so they need a speaker *and* a hydrophone on both boards. |
-| `sweep`, `tone <Hz> <ms>`, `help` | Test tools. |
+| `probe` | Channel test, sender side: plays 500, 1000, … 9500 Hz (19 tones), each 300 ms with 150 ms silence, printing `PROBE f=<Hz>` before each and `PROBEDONE n=19` at the end. `!` stops it (`PROBEABORT`). Obeys the heat guard. |
+| `spectrum on` / `spectrum off` / `spectrum` | Channel test, receiver side: while on, prints `SPECTRUM` every 250 ms. Turning it on starts a fresh noise floor. |
+| `sweep`, `tone <Hz> <ms>`, `help` | Test tools (`sweep` plays the current mode's 24 tones). |
+
+`msg` sends every text packet twice by default (`WATER_/AIR_/LOW_TEXT_REPEATS` in
+`config.h`); `msghex` carries its own repeat count (the pages default to 2).
 
 Text limits: 1..64 bytes, no byte `0x00`. Bangla letters are 3 bytes each in UTF-8,
 so 64 bytes is about 21 Bangla letters or 64 English letters.
@@ -104,3 +109,23 @@ DUBURI frame (+ CRC-16, + convolutional code, 64 slots), with:
 The receiver drops a packet whose `seq` equals the previous one from the same
 sender (a repeat), fills gaps in `seq` with lost bytes, and finishes the message at
 LAST, at a new FIRST, or after 8 s of silence.
+
+## Firmware 2.1 additions
+
+* `INFO` ends with the band of the mode: `... burst_s=8.0 f0=1500 df=125` (tone k = f0 + df·k).
+* `TXT`, `RX` and `ACK` end with ` comb=2` (or `comb=3`) when the packet was recovered by
+  **repeat combining**: two or three damaged copies of the same packet (sent with repeats)
+  were added up soft-bit by soft-bit and then decoded. Nothing is appended otherwise.
+* `STATS` ends with ` combined=<N>` (packets recovered that way since power-on).
+* `PROBE f=<Hz>`, `PROBEDONE n=19`, `PROBEABORT`: sender side of the channel test.
+* `SPECTRUM f0=500 df=500 db=12,3,0,...`: 19 integers, the SNR in dB (negative shown as 0)
+  of 500, 1000, … 9500 Hz above each frequency's own noise floor.
+
+### Channel test (which band does my receiver hear?)
+1. Receiver page → **Channel test → Start** (sends `spectrum on`).
+2. Sender page → **Channel test** (sends `probe`, ~9 s).
+3. The receiver keeps the best SNR per frequency and recommends a mode: in AIR it compares
+   the AIR band (3–8.75 kHz) with LOW (1.5–4.4 kHz), otherwise WATER with LOW. If both
+   average below 6 dB the sound is not getting through: check the transmitter's coupling
+   to the water, the microphone/hydrophone and the amplifier gain.
+4. Put **both** boards in the recommended mode.

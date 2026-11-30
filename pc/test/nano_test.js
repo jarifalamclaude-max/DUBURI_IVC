@@ -134,6 +134,7 @@ const FAKE = (cfg) => {
   await s.waitForFunction(() => conn.state === "on" && conn.mode === "air", null, { timeout: 10000 }).catch(() => {});
   check(await s.evaluate(() => conn.state === "on" && conn.mode === "air"), "sender: Nano connected, INFO says mode air");
   await s.fill("#msg", "Hey");
+  await s.selectOption("#rep", "1");           /* one copy per packet (the page defaults to 2) */
   await s.click("#btnSend");
   await s.waitForFunction(() => /TXDONE/.test(document.getElementById("logBox").textContent), null, { timeout: 20000 }).catch(() => {});
   const cmds = await s.evaluate(() => window.__nano.cmds.filter((c) => c[0] === "P"));

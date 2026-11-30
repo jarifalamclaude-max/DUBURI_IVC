@@ -93,6 +93,7 @@ function makeWav(file, text, mode, fsr) {
   await sp.waitForFunction(() => conn.state === "audio" && conn.mode === "air", null, { timeout: 10000 });
   check(true, "sender: speaker ready, INFO says mode air");
   await sp.fill("#msg", "Hello");
+  await sp.selectOption("#rep", "1");          /* one copy per packet (the page defaults to 2) */
   await sp.click("#btnSend");
   await sp.waitForFunction(() => /TXDONE/.test(document.getElementById("logBox").textContent), null, { timeout: 30000 }).catch(() => {});
   const log = await sp.textContent("#logBox");
