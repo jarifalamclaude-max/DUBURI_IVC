@@ -172,6 +172,8 @@ function commonBlock(file, start, end) {
     await waitFor(async () => (await txt(page, "#connPill")).includes("node 1"));
     check((await txt(page, "#connPill")).includes("Connected · node 1"), "sender: pill shows node from INFO", await txt(page, "#connPill"));
     check((await page.inputValue("#dst")) === "2", "sender: destination defaults to peer from INFO");
+    check((await page.inputValue("#rep")) === "2", "sender: repeat selector defaults to 2x", await page.inputValue("#rep"));
+    await page.selectOption("#rep", "1");      /* the timing checks below are for 1 copy per packet */
 
     // partial line handling: a line split over two chunks
     await page.evaluate(() => { window.__mock.pushRaw("ERR split "); });
@@ -458,7 +460,180 @@ function commonBlock(file, start, end) {
     await ctx.close();
   }
 
-  /* ---- 4. screenshots (dark + narrow) ---- */
+  /* ---- 4. LOW mode, repeat default, channel test, combining ---- */
+  const LOW_INFO = (node, peer) => `INFO node=${node} peer=${peer} fw=2.1 mode=low text_max=64 slot_ms=40 pkt_ms=2560 duty=0.50 burst_s=8.0 f0=1500 df=125`;
+  const spectrumLine = (fn) => "SPECTRUM f0=500 df=500 db=" + Array.from({ length: 19 }, (_, i) => fn(500 + 500 * i)).join(",");
+  {
+    const { page, ctx, errors } = await newPage(browser);
+    await page.goto(SENDER);
+    const modes = await page.$$eval(".modebar .segbtn", (b) => b.map((x) => x.dataset.mode + ":" + x.textContent.trim()));
+    check(modes.length === 3 && modes[0].startsWith("air:AIR") && modes[1].startsWith("water:WATER") && modes[2].startsWith("low:LOW") && modes[2].includes("1.5"), "sender: three mode buttons AIR / WATER / LOW", modes);
+    check(await connect(page), "sender LOW: connect");
+    await push(page, LOW_INFO(1, 2));
+    await waitFor(async () => (await txt(page, "#modeDesc")).includes("LOW"));
+    check((await page.getAttribute("#modeLow", "class")).includes("active") && (await txt(page, "#modeDesc")).includes("2.56 s"), "sender: LOW badge and 2.56 s packet from INFO", await txt(page, "#modeDesc"));
+    check((await page.inputValue("#rep")) === "2", "sender: repeat 2x in LOW");
+    check((await page.evaluate(() => [AM.toneHz(0), AM.toneHz(23)])).join() === "1500,4375", "sender: tone band follows INFO f0/df");
+    check((await page.$$eval("#miniScopeLabels span", (e) => e.map((x) => x.textContent).filter(Boolean))).join(" ") === "1.5k 2k 2.5k 3k 3.5k 4k", "sender: mic bar labels in the LOW band");
+    await page.fill("#msg", "Hi");
+    await page.click("#btnSend");
+    await waitFor(async () => (await written(page)).some((l) => l.startsWith("msghex")));
+    check((await written(page)).filter((l) => l.startsWith("msghex")).pop() === "msghex 2 2 4869", "sender: LOW sends each packet twice by default");
+    const tones = await page.evaluate(() => amTones(amFrame(2, 1, 0, 0xB, 0x48, 0x69)));
+    await push(page, "TXMSG dst=2 len=2 n=1 rep=2", "TXPKT i=1 n=1 try=1 seq=0 flags=B data=4869 tones=" + tones.join(","));
+    await page.waitForTimeout(300);
+    const nf = parseInt(await txt(page, "#nowFreq"), 10);
+    check(nf >= 1500 && nf <= 4375 && (nf - 1500) % 125 === 0, "sender: piano roll frequency in the LOW band", nf);
+    await push(page, "TXDONE n=1 ms=5500");
+    await waitFor(async () => !(await page.isDisabled("#btnSend")));
+    // channel test (probe)
+    await page.click("#btnProbe");
+    await waitFor(async () => (await written(page)).includes("probe"));
+    check((await written(page)).includes("probe"), "sender: Channel test button sends 'probe'");
+    check(await page.isDisabled("#btnSend") && await page.isDisabled("#modeAir"), "sender: Send and mode locked during the channel test");
+    await push(page, "PROBE f=500");
+    await waitFor(async () => (await txt(page, "#probeText")).includes("1 of 19"));
+    check((await txt(page, "#probeText")).includes("tone 1 of 19") && (await txt(page, "#probeText")).includes("0.5 kHz"), "sender: PROBE progress", await txt(page, "#probeText"));
+    await push(page, "PROBE f=9500");
+    await waitFor(async () => (await txt(page, "#probeText")).includes("19 of 19"));
+    check((await page.$eval("#probeBar", (e) => e.style.width)) === "100%", "sender: probe bar full at the last tone");
+    await push(page, "PROBEDONE n=19");
+    await waitFor(async () => (await txt(page, "#probeText")).includes("done"));
+    check((await txt(page, "#probeText")).includes("done") && !(await page.isDisabled("#btnSend")) && (await txt(page, "#btnProbe")) === "Channel test", "sender: PROBEDONE ends the test", await txt(page, "#probeText"));
+    await page.click("#btnProbe");
+    await push(page, "PROBE f=500");
+    await waitFor(async () => (await txt(page, "#btnProbe")).includes("Stop"));
+    await page.click("#btnProbe");
+    await waitFor(async () => (await written(page)).filter((l) => l === "!").length === 1);
+    check((await written(page)).includes("!"), "sender: Stop channel test writes '!'");
+    await push(page, "PROBEABORT");
+    await waitFor(async () => (await txt(page, "#probeText")).includes("stopped"));
+    check((await txt(page, "#probeText")).includes("stopped") && !(await page.isDisabled("#btnSend")), "sender: PROBEABORT handled");
+    // band back to AIR
+    await page.click("#modeAir");
+    await push(page, "INFO node=1 peer=2 fw=2.1 mode=air text_max=64 slot_ms=40 pkt_ms=2560 duty=0.75 burst_s=10.0 f0=3000 df=250");
+    await waitFor(async () => (await txt(page, "#modeDesc")).includes("AIR"));
+    check((await page.evaluate(() => AM.toneHz(0))) === 3000 && (await page.inputValue("#rep")) === "2", "sender: AIR band back, repeat still 2x");
+    await page.selectOption("#rep", "3");
+    await push(page, "INFO node=1 peer=2 fw=2.1 mode=water text_max=64 slot_ms=20 pkt_ms=1280 duty=0.50 burst_s=6.0 f0=3000 df=250");
+    await waitFor(async () => (await txt(page, "#modeDesc")).includes("WATER"));
+    check((await page.inputValue("#rep")) === "3", "sender: the user's repeat choice is kept across modes");
+    check(errors.length === 0, "sender LOW: no console errors", errors);
+    await ctx.close();
+  }
+  {
+    /* demo board and the in-page modem cannot do LOW or the channel test: they say ERR */
+    const { page, ctx, errors } = await newPage(browser, { mock: false });
+    await page.goto(SENDER);
+    await page.evaluate(() => { window.__demoSpeed = 25; });
+    await page.click("label.switch");
+    await waitFor(async () => (await txt(page, "#modeDesc")).includes("AIR"));
+    await page.click("#modeLow");
+    await waitFor(async () => !(await page.isHidden("#txErr")));
+    check((await txt(page, "#txErr")).includes("LOW mode needs an ESP32"), "demo sender: LOW -> ERR needs an ESP32", await txt(page, "#txErr"));
+    await waitFor(async () => !(await txt(page, "#modeDesc")).includes("Switching"));
+    check((await txt(page, "#modeDesc")).includes("AIR"), "demo sender: stays in AIR after the LOW ERR", await txt(page, "#modeDesc"));
+    await page.click("#btnProbe");
+    await waitFor(async () => (await txt(page, "#probeText")).includes("ESP32"));
+    check((await txt(page, "#probeText")).includes("ESP32") && (await txt(page, "#btnProbe")) === "Channel test", "demo sender: channel test -> ERR needs an ESP32, test ended", await txt(page, "#probeText"));
+    const audio = await page.evaluate(() => {
+      const out = [];
+      for (const B of [AudioBoard, NanoBoard]) {
+        const b = new B({ node: 1, peer: 2, mode: "air" }, () => {});
+        b.emit = (l) => out.push(l);
+        b.handle("mode low"); b.handle("probe"); b.handle("spectrum on");
+        out.push("mode=" + b.mode);
+      }
+      return out;
+    });
+    check(audio.filter((l) => l.startsWith("ERR LOW mode needs an ESP32")).length === 2 && audio.filter((l) => l.startsWith("ERR the channel test")).length === 4 && audio.filter((l) => l === "mode=air").length === 2,
+      "computer-audio and Nano boards answer LOW / probe / spectrum with ERR", audio);
+    check(errors.length === 0, "demo sender LOW: no console errors", errors);
+    await ctx.close();
+  }
+  {
+    const { page, ctx, errors } = await newPage(browser);
+    await page.goto(RECEIVER);
+    check(await connect(page), "receiver LOW: connect");
+    await push(page, LOW_INFO(2, 1));
+    await waitFor(async () => (await txt(page, "#modeDesc")).includes("LOW"));
+    check((await txt(page, "#pktSub")).includes("2.56 s") && (await txt(page, "#pktSub")).includes("1.5–4.375 kHz"), "receiver: LOW packet length and band from INFO", await txt(page, "#pktSub"));
+    const scope = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 20];
+    await push(page, "SCOPE " + scope.join(" ") + "  rms=150");
+    await waitFor(async () => (await page.$$("#scopeBars .bar.hot")).length === 1);
+    check((await page.$eval("#scopeBars .bar.hot", (e) => e.title)).startsWith("4375 Hz"), "receiver: LOW scope tone 23 = 4375 Hz");
+    // combining badge
+    await push(page, "TXT src=1 dst=2 seq=0 first=1 last=0 data=4F4B q=8.1", "TXT src=1 dst=2 seq=1 first=0 last=1 data=2121 q=6.2 comb=2");
+    await waitFor(async () => (await txt(page, "#lastPkt")).includes("combined"));
+    check((await txt(page, "#lastPkt")).includes("combined ×2"), "receiver: last packet shows combined ×2", await txt(page, "#lastPkt"));
+    check((await txt(page, "#arriveText")).includes("2 damaged copies"), "receiver: arrival text mentions combining", await txt(page, "#arriveText"));
+    await push(page, "MSG src=1 dst=2 ok=1 lost=0 len=4 q=7.2 hex=4F4B2121 text=OK!!");
+    await waitFor(async () => (await page.$$("#msgList .msg")).length === 1);
+    check((await page.$$("#msgList .msg .comb")).length === 1, "receiver: 'combined' badge on a message with a comb= packet");
+    await push(page, "TXT src=1 dst=2 seq=2 first=1 last=1 data=4E4F q=12.0", "MSG src=1 dst=2 ok=1 lost=0 len=2 q=12.0 hex=4E4F text=NO");
+    await waitFor(async () => (await page.$$("#msgList .msg")).length === 2);
+    check((await page.$$("#msgList .msg:first-child .comb")).length === 0, "receiver: no badge on a message decoded without combining");
+    await push(page, "STATS node=2 preambles=12 ok=10 crc_fail=2 last_q=12.3dB timing_adj=0.4 combined=3");
+    await waitFor(async () => (await txt(page, "#boardTotals")).includes("combining"));
+    check((await txt(page, "#boardTotals")).includes("3 by combining"), "receiver: STATS combined=", await txt(page, "#boardTotals"));
+    // channel test card
+    check((await page.$$("#specBars .specbar")).length === 19, "receiver: 19 channel-test bars");
+    await page.click("#btnSpecStart");
+    await waitFor(async () => (await written(page)).includes("spectrum on"));
+    check((await written(page)).includes("spectrum on") && (await txt(page, "#specChip")) === "listening", "receiver: Start sends 'spectrum on'");
+    const lowOnly = (hz) => (hz >= 1500 && hz <= 4000 ? 22 : hz === 4500 ? 9 : 1);
+    await push(page, spectrumLine(() => 0), spectrumLine(lowOnly), spectrumLine(() => 2));
+    await waitFor(async () => (await txt(page, "#specAdvice")).includes("Use"));
+    const bestLow = await page.$$eval("#specBars .specbar b", (e) => e.map((x) => +x.textContent));
+    check(bestLow[2] === 22 && bestLow[7] === 22 && bestLow[8] === 9 && bestLow[10] === 2, "receiver: bars keep the best SNR per frequency", bestLow);
+    check((await txt(page, "#specAdvice")).includes("Use LOW mode") && (await txt(page, "#specAdvice")).includes("already"), "receiver: low-only spectrum -> recommends LOW", await txt(page, "#specAdvice"));
+    const band = await page.$eval("#bandLo", (e) => [parseFloat(e.style.left), parseFloat(e.style.width)]);
+    check(Math.abs(band[0] - 13.16) < 0.1 && Math.abs(band[0] + band[1] - 43.42) < 0.1, "receiver: LOW band shading 1.5-4.375 kHz", band);
+    if (SHOTS) await page.waitForTimeout(500), await (await page.$("#specCard")).screenshot({ path: path.join(SHOTS, "channel_test_low.png") });
+    // a new test with the high band loud (board in LOW mode -> compare WATER with LOW)
+    await page.click("#btnSpecStart");
+    const highBand = (hz) => (hz >= 3000 && hz <= 8500 ? 18 : hz >= 9000 ? 6 : 2);
+    await push(page, spectrumLine(highBand));
+    await waitFor(async () => (await txt(page, "#specAdvice")).includes("WATER"));
+    check((await txt(page, "#specAdvice")).includes("Use WATER mode"), "receiver: high-band spectrum (board in LOW/water) -> recommends WATER", await txt(page, "#specAdvice"));
+    await page.click("#btnSpecUse");
+    await waitFor(async () => (await written(page)).includes("mode water"));
+    check((await written(page)).includes("mode water"), "receiver: 'Switch this board' sends the recommended mode");
+    await push(page, "INFO node=2 peer=1 fw=2.1 mode=air text_max=64 slot_ms=40 pkt_ms=2560 duty=0.75 burst_s=10.0 f0=3000 df=250");
+    await waitFor(async () => (await txt(page, "#specAdvice")).includes("AIR"));
+    check((await txt(page, "#specAdvice")).includes("Use AIR mode") && (await txt(page, "#laneHi")).startsWith("AIR"), "receiver: board in AIR -> compares the AIR band with LOW", await txt(page, "#specAdvice"));
+    if (SHOTS) await page.waitForTimeout(500), await (await page.$("#specCard")).screenshot({ path: path.join(SHOTS, "channel_test_high.png") });
+    await page.click("#btnSpecStart");
+    await push(page, spectrumLine((hz) => (hz === 2000 ? 7 : 3)));
+    await waitFor(async () => (await txt(page, "#specAdvice")).includes("too weak"));
+    check((await txt(page, "#specAdvice")).includes("too weak") && (await txt(page, "#specAdvice")).includes("amplifier gain"), "receiver: weak spectrum -> check coupling / mic / gain", await txt(page, "#specAdvice"));
+    await page.click("#btnSpecStop");
+    await waitFor(async () => (await written(page)).includes("spectrum off"));
+    check((await written(page)).includes("spectrum off") && (await txt(page, "#specChip")) === "off", "receiver: Stop sends 'spectrum off'");
+    check(errors.length === 0, "receiver LOW: no console errors", errors);
+    await ctx.close();
+  }
+  {
+    /* channel-test card at phone width (and in dark mode): no sideways scroll */
+    for (const dark of [false, true]) {
+      const ctx = await browser.newContext({ viewport: { width: 375, height: 800 }, deviceScaleFactor: 2, colorScheme: dark ? "dark" : "light" });
+      const page = await ctx.newPage();
+      await page.addInitScript(MOCK);
+      await page.goto(RECEIVER);
+      await connect(page);
+      await push(page, LOW_INFO(2, 1));
+      await page.click("#btnSpecStart");
+      await push(page, spectrumLine((hz) => (hz >= 1500 && hz <= 4500 ? 15 + (hz % 1000 ? 4 : 0) : hz < 1500 ? 3 : 6)));
+      await waitFor(async () => (await txt(page, "#specAdvice")).includes("Use"));
+      const sw = await page.evaluate(() => document.documentElement.scrollWidth);
+      check(sw <= 375, `receiver at 375 px${dark ? " (dark)" : ""}: no horizontal scroll`, sw);
+      if (SHOTS) await page.waitForTimeout(500), await (await page.$("#specCard")).screenshot({ path: path.join(SHOTS, `channel_test_phone${dark ? "_dark" : ""}.png`) });
+      if (SHOTS && !dark) await page.screenshot({ path: path.join(SHOTS, "receiver_phone_top.png") });
+      await ctx.close();
+    }
+  }
+
+  /* ---- 5. screenshots (dark + narrow) ---- */
   if (SHOTS) {
     for (const dark of [true]) {
       const { page, ctx } = await newPage(browser, { dark });

@@ -212,7 +212,7 @@ footer { color: var(--faint); font-size: 12px; padding: 4px 22px 22px; }
 .specband.lo { background: color-mix(in srgb, var(--low) 16%, transparent); }
 .specgrid { position: absolute; left: 0; right: 0; border-top: 1px dashed var(--line); pointer-events: none; }
 .specgrid span { position: absolute; left: -30px; top: -8px; width: 26px; text-align: right; font-size: 10.5px; color: var(--faint); }
-.specbars { position: absolute; inset: 0; display: grid; grid-template-columns: repeat(19, minmax(0, 1fr)); gap: 2px; align-items: end; padding: 0 2px; }
+.specbars { position: absolute; inset: 0; display: grid; grid-template-columns: repeat(19, minmax(0, 1fr)); grid-template-rows: 100%; gap: 2px; align-items: end; padding: 0 2px; }
 .specbar { position: relative; min-height: 2px; border-radius: 3px 3px 0 0; background: var(--faint); opacity: .6; transition: height .25s ease, background .25s; }
 .specbar.good { background: var(--good); opacity: 1; }
 .specbar.warn { background: var(--warn); opacity: 1; }
