@@ -6,7 +6,8 @@
  * on the vehicle.
  *
  * Signal design (see the PDF guide for the "why"):
- *   - 24 tones, 3000 Hz ... 8750 Hz, 250 Hz apart.
+ *   - 24 tones, 3000 Hz ... 8750 Hz, 250 Hz apart (WATER and AIR modes);
+ *     LOW mode: 1500 Hz ... 4375 Hz, 125 Hz apart (see the modes below).
  *   - Time is cut into 20 ms "slots"; exactly one tone plays per slot.
  *   - Preamble: 10 slots, fixed tone pattern (used to find the packet start).
  *   - Data: 54 slots. Slot i uses hop-set (i % 6); each hop-set has 4 tones,
@@ -50,23 +51,35 @@ extern "C" {
 #define AM_TOTAL_SLOTS    (AM_PRE_LEN + AM_DATA_SLOTS)   /* 64 -> 1.28 s     */
 
 /* ---------------- Medium modes ------------------------------------------
- * WATER: the original pool design (20 ms slots).
+ * WATER: the original pool design (20 ms slots, 3000-8750 Hz).
  * AIR  : sound is 4.3x slower in air and room walls reflect more, so echoes
  *        last much longer; AIR uses longer slots with a longer guard time.
- * Tones, packet format and error correction are the same in both modes.
+ * LOW  : underwater with a receiver that hears high notes badly (an air
+ *        microphone in a waterproof housing, a CCTV pickup, a large piezo):
+ *        the same 24 tones squeezed into 1500-4375 Hz, 125 Hz apart, with
+ *        the AIR timing (the 32 ms window keeps 125 Hz spacing as clean as
+ *        250 Hz is with 16 ms). 1500 Hz is the lowest tone so that the 3rd
+ *        harmonic of the square-wave transmitter (>= 4500 Hz) stays above the
+ *        band, and the band stays above pump / flow hum (< ~1.2 kHz).
+ * Packet format and error correction are the same in every mode.
  * BOTH boards must be in the same mode. */
 #define AM_MODE_WATER     0
 #define AM_MODE_AIR       1
-#define AM_NMODES         2
+#define AM_MODE_LOW       2
+#define AM_NMODES         3
 
 typedef struct {
-    const char *name;     /* "water" or "air"                           */
+    const char *name;     /* "water", "air" or "low"                    */
     float t_slot;         /* one symbol slot (s)                        */
     float t_win;          /* analysis window inside a slot (s)          */
+    float f0;             /* lowest tone (Hz)                           */
+    float df;             /* tone spacing (Hz)                          */
 } am_mode_info_t;
 
-/* Returns the timing of a mode (unknown mode -> WATER). */
+/* Returns the timing and band of a mode (unknown mode -> WATER). */
 const am_mode_info_t *am_mode_info(int mode);
+/* Frequency of tone 0..23 in a mode. */
+float am_mode_tone_hz(int mode, int tone_index);
 
 /* ---------------- Receiver tuning (validated by sim/run_sim.py) --------- */
 #ifndef AM_DET_SCORE_MIN
@@ -100,6 +113,7 @@ typedef struct {
 } am_packet_t;
 
 /* ---------------- Coding helpers (used by TX and RX) -------------------- */
+/* Tone frequency in the WATER/AIR band (3000 + 250*k). LOW mode: am_mode_tone_hz. */
 float    am_tone_hz(int tone_index);
 uint16_t am_crc16(const uint8_t *data, int len);       /* CRC-16/CCITT-FALSE */
 /* Convolutional code: n info bits -> 2n coded bits (encoder starts in state 0). */
@@ -113,8 +127,8 @@ int      am_unpack(const uint8_t frame[AM_FRAME_BYTES], am_packet_t *p); /* 1 = 
 extern const uint8_t am_preamble[AM_PRE_LEN];
 
 /* ---------------- Transmitter -------------------------------------------
- * Fills tones[] with the tone index (0..23) to play in each 20 ms slot.
- * The firmware plays am_tone_hz(tones[i]) for slot i.
+ * Fills tones[] with the tone index (0..23) to play in each slot.
+ * The firmware plays am_mode_tone_hz(mode, tones[i]) for slot i.
  */
 void am_tx_build(const am_packet_t *p, uint8_t tones[AM_TOTAL_SLOTS]);
 
@@ -128,17 +142,31 @@ typedef struct {
     uint32_t clipped;       /* ADC samples near 0 or 4095                  */
     float    last_q_db;     /* link quality of last packet (dB)            */
     float    last_timing_adj; /* samples moved by timing tracker           */
+    uint32_t combined;      /* packets recovered by combining two or three
+                               damaged copies (repeats) - counted in
+                               packets_ok, not in crc_fail                 */
 } am_stats_t;
 
 typedef struct {
     am_packet_t pkt;
     float       q_db;       /* median per-slot SNR of the decided tones    */
+    uint8_t     combined;   /* 0: decoded alone; 2 or 3: copies combined   */
 } am_rx_result_t;
+
+/* Repeat combining ("Chase combining"): when a packet fails its CRC, its
+ * soft bits are kept for AM_COMBINE_AGE_S seconds. A repeat of the same
+ * packet that also fails is added to them bit by bit (the noise partly
+ * cancels, the signal adds up) and decoded again. Two copies that are each
+ * too weak alone often decode together. Copies of DIFFERENT packets give a
+ * failed CRC (false accept 1 in 65536 per try), so nothing wrong comes out. */
+#define AM_COMBINE_KEEP   2         /* damaged packets remembered           */
+#define AM_COMBINE_AGE_S  12.0f     /* how long they are remembered (s)     */
 
 typedef struct {
     /* configuration derived from the mode and the sample rate */
-    int      mode;                  /* AM_MODE_WATER / AM_MODE_AIR         */
+    int      mode;                  /* AM_MODE_WATER / AIR / LOW           */
     float    t_slot, t_win;         /* timing of that mode (s)             */
+    float    f0, df;                /* band of that mode (Hz)              */
     float    fs;
     int      W, H, D;               /* window, hop, early/late offset      */
     float    S;                     /* samples per slot (not an integer)   */
@@ -182,6 +210,11 @@ typedef struct {
     uint32_t mute_until;
     int      muted;
 
+    /* soft bits of recent damaged packets, for repeat combining */
+    float    comb_llr[AM_COMBINE_KEEP][AM_CODED_BITS];   /* de-interleaved */
+    uint32_t comb_n[AM_COMBINE_KEEP];                    /* sample index   */
+    int      comb_count;
+
     /* output */
     am_rx_result_t outq[AM_OUTQ];
     int      out_head, out_count;
@@ -205,6 +238,29 @@ void am_rx_mute(am_rx_t *rx, uint32_t samples);
 int  am_rx_pop(am_rx_t *rx, am_rx_result_t *out);
 int  am_rx_state(const am_rx_t *rx);
 void am_rx_get_stats(const am_rx_t *rx, am_stats_t *out);
+
+/* ---------------- Channel test ("probe") --------------------------------
+ * Measures how loud any frequency arrives, independent of the modem tones:
+ * the sender plays test tones (500 Hz ... 9.5 kHz) one after another, the
+ * receiver calls am_probe_run() every ~100-250 ms and keeps the best SNR per
+ * frequency. Shows which band a hydrophone / microphone actually hears.
+ * Uses the receiver's ring buffer and window (read only). */
+#define AM_PROBE_MAX      32
+typedef struct {
+    int   n;
+    float freq[AM_PROBE_MAX];
+    float coef[AM_PROBE_MAX];
+    float floor_e[AM_PROBE_MAX];    /* slow noise floor per frequency       */
+    float fs;                       /* sample rate the coefficients are for */
+    int   init;                     /* runs so far (counts up to 8)         */
+} am_probe_t;
+/* The standard probe grid: 500, 1000, ... 9500 Hz (19 frequencies). */
+#define AM_PROBE_F0       500.0f
+#define AM_PROBE_DF       500.0f
+#define AM_PROBE_N        19
+void am_probe_init(am_probe_t *p, const float *freqs, int n);
+/* SNR (dB above that frequency's own noise floor) over the last window. */
+void am_probe_run(am_probe_t *p, const am_rx_t *rx, float *snr_db);
 
 /* For ctypes in the PC simulator */
 int  am_rx_sizeof(void);

@@ -33,13 +33,14 @@ class Packet(ctypes.Structure):
 
 
 class Result(ctypes.Structure):
-    _fields_ = [("pkt", Packet), ("q_db", ctypes.c_float)]
+    _fields_ = [("pkt", Packet), ("q_db", ctypes.c_float), ("combined", ctypes.c_uint8)]
 
 
 class Stats(ctypes.Structure):
     _fields_ = [("preambles", ctypes.c_uint32), ("packets_ok", ctypes.c_uint32),
                 ("crc_fail", ctypes.c_uint32), ("clipped", ctypes.c_uint32),
-                ("last_q_db", ctypes.c_float), ("last_timing_adj", ctypes.c_float)]
+                ("last_q_db", ctypes.c_float), ("last_timing_adj", ctypes.c_float),
+                ("combined", ctypes.c_uint32)]
 
 
 class Core:

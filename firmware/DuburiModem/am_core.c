@@ -32,11 +32,13 @@ const uint8_t am_preamble[AM_PRE_LEN] = {0, 14, 6, 22, 9, 17, 4, 21, 5, 11};
 
 static int32_t sdiff(uint32_t a, uint32_t b) { return (int32_t)(a - b); }
 
-/* Mode timing. WATER is the original, simulation-validated design. AIR was
- * chosen with sim/air_sim.py (rooms with 0.3-1 s reverberation). */
+/* Mode timing and band. WATER is the original, simulation-validated design.
+ * AIR was chosen with sim/air_sim.py (rooms with 0.3-1 s reverberation).
+ * LOW = AIR timing with the band moved down and squeezed (sim/low_band_sim.py). */
 static const am_mode_info_t am_modes[AM_NMODES] = {
-    {"water", 0.020f, 0.016f},
-    {"air",   AM_AIR_T_SLOT, AM_AIR_T_WIN},
+    {"water", 0.020f, 0.016f, AM_F0, AM_DF},
+    {"air",   AM_AIR_T_SLOT, AM_AIR_T_WIN, AM_F0, AM_DF},
+    {"low",   AM_AIR_T_SLOT, AM_AIR_T_WIN, 1500.0f, 125.0f},
 };
 
 const am_mode_info_t *am_mode_info(int mode)
@@ -48,6 +50,12 @@ const am_mode_info_t *am_mode_info(int mode)
 float am_tone_hz(int tone_index)
 {
     return AM_F0 + AM_DF * (float)tone_index;
+}
+
+float am_mode_tone_hz(int mode, int tone_index)
+{
+    const am_mode_info_t *mi = am_mode_info(mode);
+    return mi->f0 + mi->df * (float)tone_index;
 }
 
 /* CRC-16/CCITT-FALSE: poly 0x1021, init 0xFFFF. "123456789" -> 0x29B1 */
@@ -205,7 +213,7 @@ static void rx_configure(am_rx_t *rx, float fs)
     for (int n = 0; n < rx->W; n++)
         rx->win[n] = 0.5f - 0.5f * cosf(2.0f * AM_PI_F * ((float)n + 0.5f) / (float)rx->W);
     for (int k = 0; k < AM_NTONES; k++)
-        rx->coef[k] = 2.0f * cosf(2.0f * AM_PI_F * am_tone_hz(k) / fs);
+        rx->coef[k] = 2.0f * cosf(2.0f * AM_PI_F * (rx->f0 + rx->df * (float)k) / fs);
     for (int j = 0; j < AM_PRE_LEN; j++)
         rx->pre_off[j] = (int)lrintf((float)(AM_PRE_LEN - 1 - j) * rx->S / (float)rx->H);
 }
@@ -220,10 +228,13 @@ static void rx_reset_search(am_rx_t *rx)
 
 static void rx_set_timing(am_rx_t *rx, int mode)
 {
+    if (mode < 0 || mode >= AM_NMODES) mode = AM_MODE_WATER;
     const am_mode_info_t *mi = am_mode_info(mode);
-    rx->mode = (mode == AM_MODE_AIR) ? AM_MODE_AIR : AM_MODE_WATER;
+    rx->mode = mode;
     rx->t_slot = mi->t_slot;
     rx->t_win = mi->t_win;
+    rx->f0 = mi->f0;
+    rx->df = mi->df;
 }
 
 void am_rx_init(am_rx_t *rx, float fs)
@@ -252,6 +263,7 @@ int am_rx_set_mode(am_rx_t *rx, int mode)
     rx_configure(rx, rx->fs);
     rx->noise_init = 0;             /* window length changed: relearn floor */
     memset(rx->noise, 0, sizeof(rx->noise));
+    rx->comb_count = 0;             /* soft bits of another mode never combine */
     rx_reset_search(rx);
     return 1;
 }
@@ -437,16 +449,38 @@ static void rx_finish_peak(am_rx_t *rx)
 
 static float maxf(float a, float b) { return a > b ? a : b; }
 
-static void rx_finish_packet(am_rx_t *rx)
+/* Viterbi + CRC on de-interleaved soft bits. Returns 1 and fills *p if the CRC passes. */
+static int rx_try_decode(const float cl[AM_CODED_BITS], am_packet_t *p)
 {
-    float cl[AM_CODED_BITS];
     uint8_t info[AM_INFO_BITS];
     uint8_t frame[AM_FRAME_BYTES] = {0};
-    for (int c = 0; c < AM_CODED_BITS; c++)
-        cl[c] = rx->llr[am_interleave(c)];
     am_viterbi(cl, AM_INFO_BITS, info);
     for (int i = 0; i < AM_FRAME_BYTES * 8; i++)
         frame[i >> 3] |= (uint8_t)(info[i] << (7 - (i & 7)));
+    return am_unpack(frame, p);
+}
+
+static void rx_output(am_rx_t *rx, const am_packet_t *p, float qmed, int combined)
+{
+    rx->stats.packets_ok++;
+    rx->stats.last_q_db = qmed;
+    rx->stats.last_timing_adj = rx->track_adj;
+    if (combined) rx->stats.combined++;
+    rx->comb_count = 0;             /* a good packet ends any pending repeat set */
+    if (rx->out_count < AM_OUTQ) {
+        int idx = (rx->out_head + rx->out_count) % AM_OUTQ;
+        rx->outq[idx].pkt = *p;
+        rx->outq[idx].q_db = qmed;
+        rx->outq[idx].combined = (uint8_t)combined;
+        rx->out_count++;
+    }
+}
+
+static void rx_finish_packet(am_rx_t *rx)
+{
+    float cl[AM_CODED_BITS];
+    for (int c = 0; c < AM_CODED_BITS; c++)
+        cl[c] = rx->llr[am_interleave(c)];
 
     /* median of per-slot quality (insertion sort, 54 values) */
     float q[AM_DATA_SLOTS];
@@ -460,19 +494,52 @@ static void rx_finish_packet(am_rx_t *rx)
     float qmed = 0.5f * (q[AM_DATA_SLOTS / 2 - 1] + q[AM_DATA_SLOTS / 2]);
 
     am_packet_t p;
-    if (am_unpack(frame, &p)) {
-        rx->stats.packets_ok++;
-        rx->stats.last_q_db = qmed;
-        rx->stats.last_timing_adj = rx->track_adj;
-        if (rx->out_count < AM_OUTQ) {
-            int idx = (rx->out_head + rx->out_count) % AM_OUTQ;
-            rx->outq[idx].pkt = p;
-            rx->outq[idx].q_db = qmed;
-            rx->out_count++;
-        }
-    } else {
-        rx->stats.crc_fail++;
+    if (rx_try_decode(cl, &p)) {
+        rx_output(rx, &p, qmed, 0);
+        rx_reset_search(rx);
+        return;
     }
+
+    /* Damaged. Forget stored copies that are too old, then try this copy
+     * together with each stored one, and with both. */
+    const uint32_t max_age = (uint32_t)(AM_COMBINE_AGE_S * rx->fs);
+    int k = 0;
+    for (int i = 0; i < rx->comb_count; i++) {
+        if ((uint32_t)(rx->n - rx->comb_n[i]) <= max_age) {
+            if (k != i) {
+                memcpy(rx->comb_llr[k], rx->comb_llr[i], sizeof(rx->comb_llr[0]));
+                rx->comb_n[k] = rx->comb_n[i];
+            }
+            k++;
+        }
+    }
+    rx->comb_count = k;
+
+    float sum[AM_CODED_BITS];
+    for (int mask = 1; mask < (1 << rx->comb_count); mask++) {  /* {0}, {1}, {0,1} */
+        int copies = 1;
+        memcpy(sum, cl, sizeof(sum));
+        for (int i = 0; i < rx->comb_count; i++) {
+            if (!(mask & (1 << i))) continue;
+            copies++;
+            for (int c = 0; c < AM_CODED_BITS; c++) sum[c] += rx->comb_llr[i][c];
+        }
+        if (rx_try_decode(sum, &p)) {
+            rx_output(rx, &p, qmed, copies);
+            rx_reset_search(rx);
+            return;
+        }
+    }
+
+    /* Still nothing: remember this copy (newest first, drop the oldest). */
+    rx->stats.crc_fail++;
+    for (int i = AM_COMBINE_KEEP - 1; i > 0; i--) {
+        memcpy(rx->comb_llr[i], rx->comb_llr[i - 1], sizeof(rx->comb_llr[0]));
+        rx->comb_n[i] = rx->comb_n[i - 1];
+    }
+    memcpy(rx->comb_llr[0], cl, sizeof(cl));
+    rx->comb_n[0] = rx->n;
+    if (rx->comb_count < AM_COMBINE_KEEP) rx->comb_count++;
     rx_reset_search(rx);
 }
 
@@ -551,6 +618,49 @@ void am_rx_process(am_rx_t *rx, const uint16_t *x, int count)
             else rx_hop(rx);
         }
     }
+}
+
+/* ======================================================================= */
+/*                        Channel test (probe)                             */
+/* ======================================================================= */
+void am_probe_init(am_probe_t *p, const float *freqs, int n)
+{
+    memset(p, 0, sizeof(*p));
+    if (n > AM_PROBE_MAX) n = AM_PROBE_MAX;
+    if (n < 0) n = 0;
+    p->n = n;
+    for (int i = 0; i < n; i++) p->freq[i] = freqs[i];
+}
+
+void am_probe_run(am_probe_t *p, const am_rx_t *rx, float *snr_db)
+{
+    if (p->fs != rx->fs) {                          /* (re)compute for this rate */
+        for (int i = 0; i < p->n; i++)
+            p->coef[i] = 2.0f * cosf(2.0f * AM_PI_F * p->freq[i] / rx->fs);
+        p->fs = rx->fs;
+        p->init = 0;
+    }
+    const int W = rx->W;
+    const uint32_t start = rx->n - (uint32_t)W;
+    for (int k = 0; k < p->n; k++) {
+        const float c = p->coef[k];
+        float s1 = 0.0f, s2 = 0.0f;
+        for (int i = 0; i < W; i++) {
+            float s0 = rx->ring[(start + (uint32_t)i) & AM_RING_MASK] * rx->win[i] + c * s1 - s2;
+            s2 = s1;
+            s1 = s0;
+        }
+        float e = s1 * s1 + s2 * s2 - c * s1 * s2 + 1e-3f;
+        /* Noise floor = average energy of the ordinary (non-tone) moments:
+         * the first 8 runs set it, then values up to 8x the floor (9 dB)
+         * update it, louder ones (a test tone) only very slowly. */
+        float *fl = &p->floor_e[k];
+        if (p->init < 8) *fl += (e - *fl) / (float)(p->init + 1);
+        else if (e < 8.0f * *fl) *fl += (e - *fl) * 0.05f;
+        else *fl += (e - *fl) * 0.001f;
+        snr_db[k] = 10.0f * log10f(e / *fl);
+    }
+    if (p->init < 8) p->init++;
 }
 
 #ifdef AM_SIM
