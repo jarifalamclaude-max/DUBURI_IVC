@@ -167,6 +167,40 @@ receiver page-এ "clipping" দেখালে GAIN পিন GND-এ (50 dB) �
 5. Serial Monitor (115200, "Newline") খুলে দেখো: `INFO node=1 ... mode=air ...`। তারপর **Serial Monitor বন্ধ করো**,
    না হলে web page port খুলতে পারবে না।
 
+### 5.0 ESP32-এর বদলে STM32F411 "Black Pill" (`firmware/DuburiBlackPill/`)
+
+পুরো modem Black Pill-এ চলে, ESP32-এর মতোই: একই command, একই serial ভাষা, page-এ **Connect board**।
+Board-এর ভেতরে যা হয়: TIM2 সেকেন্ডে 50,000 বার ADC1 চালায়, DMA নিজে নিজে ফলগুলো RAM-এ জমায়; একটা digital
+filter সেগুলো 25,000-এ নামায় (আমাদের সবচেয়ে উঁচু সুর 8.75 kHz, তাই যথেষ্ট; simulation-এ 50 kHz-এর হুবহু একই ফল),
+তারপর modem decode করে। সুর বাজে PA8 থেকে (TIM1)।
+
+**Black Pill 3.3 V-এ চলে: PA1-এ কখনো 3.3 V-এর বেশি না।**
+
+| Black Pill pin | কোথায় যায় |
+|---|---|
+| **PA1** | Receiver-এর signal, নিচের bias নেট দিয়ে (1.65 V-এ বসে থাকে) |
+| **PA8** | 4.7 kΩ → (3.3 nF → GND) → 1 µF → volume trimmer → amplifier IN |
+| **PA0** | KEY বোতাম (চাপলে PEER-কে "toggle"), **PC13** নীল LED |
+| **GND** | Mic/amplifier/adapter সবার GND একসাথে |
+| **USB-C** | Mac/PC (power + data) |
+
+Receiver-এর signal থেকে PA1 (VB-SP06-এর মতো 0–6 Vpp output-এর mic-এর জন্য, 1/3 করে কমায়):
+```
+mic OUT ──┤1 µF├── 10 kΩ ──┬──────── PA1
+                           ├─ 10 kΩ ─ 3V3
+                           ├─ 10 kΩ ─ GND
+                           └─ 4.7 nF ─ GND   (anti-alias, ~10 kHz)
+```
+Signal ছোট (piezo + MAX9814 বা LM358) হলে মাঝের 10 kΩ-এর জায়গায় 1 kΩ দাও (তখন প্রায় কমায় না)।
+
+**Upload:** Arduino IDE → Boards Manager URL
+`https://github.com/stm32duino/BoardManagerFiles/raw/main/package_stmicroelectronics_index.json` →
+"STM32 MCU based boards"। Board: *Generic STM32F4 series*, Board part number: *BlackPill F411CE*,
+USB support: *CDC (generic 'Serial' supersede U(S)ART)*, C Runtime Library: *Newlib Nano + Float Printf*,
+Optimize: *Faster (-O2)*, Upload method: *STM32CubeProgrammer (DFU)* (STM32CubeProgrammer install করতে হয়)।
+Upload-এর আগে: **BOOT0** চেপে ধরে **NRST** একবার চাপো, তারপর BOOT0 ছাড়ো। Upload শেষে NRST চাপো।
+`config.h`-এ NODE_ID/PEER_ID ESP32-এর মতোই। `stats`-এ `fs_used≈25000`, `overflows=0`, `rx_cpu` 70%-এর নিচে থাকা উচিত।
+
 ### 5.1 ESP32-এর বদলে Arduino Nano (`firmware/DuburiNano/`)
 
 Nano-র RAM মাত্র 2 KB আর float হিসাবের hardware নেই, অথচ receiver-এর লাগে ~45 KB। তাই Nano-তে পুরো modem

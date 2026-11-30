@@ -27,6 +27,7 @@ Firmware-এ দুই মোড: **AIR** (speaker → MAX9814 mic, ঘরের
 | `firmware/DuburiModem/` | ESP32 Arduino sketch। শুধু `config.h` বদলাতে হয় (NODE_ID, PEER_ID, মোড, pin) |
 | `firmware/DuburiModem/am_core.c/.h` | Modem-এর মূল code, সাধারণ C। একই file PC test-এ চলে |
 | `firmware/DuburiModem/am_text.c/.h` | টেক্সট message ভাগ করা ও জোড়া লাগানো (2 byte/packet) |
+| `firmware/DuburiBlackPill/` | STM32F411 Black Pill: পুরো modem, ESP32-এর মতো (**Connect board**); গাইড অধ্যায় 5.0 |
 | `firmware/DuburiNano/` | Arduino Nano: শুধু শব্দ মাপে (A0) আর সুর বাজায় (D9); modem চলে page-এ (**Connect Nano**), গাইড অধ্যায় 5.1 |
 | `pc/` | `sender.html` আর `receiver.html`: Chrome/Edge-এ USB দিয়ে board-এর সাথে, বা ল্যাপটপের speaker/mic দিয়ে সরাসরি; internet লাগে না |
 | `pc/phone_receiver.html` | ফোনের mic দিয়ে receive (https link থেকে খুলতে হয়; গাইড অধ্যায় 6.2) |

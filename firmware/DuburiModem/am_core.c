@@ -292,7 +292,17 @@ static void rx_energies(am_rx_t *rx, uint32_t end, const uint8_t *tones, int nt,
         const float c0 = rx->coef[tones[t]], c1 = rx->coef[tones[t + 1]];
         const float c2 = rx->coef[tones[t + 2]], c3 = rx->coef[tones[t + 3]];
         float a1 = 0.0f, a2 = 0.0f, b1 = 0.0f, b2 = 0.0f, d1 = 0.0f, d2 = 0.0f, e1 = 0.0f, e2 = 0.0f;
-        for (int i = 0; i < W; i++) {
+        /* Two samples per pass, the state registers swap roles instead of being
+         * copied (s0 = x + c*s1 - s2 exactly as below, so the results are the same). */
+        int i = 0;
+        for (; i + 1 < W; i += 2) {
+            const float x0 = rx->xw[i], x1 = rx->xw[i + 1];
+            a2 = x0 + c0 * a1 - a2;  b2 = x0 + c1 * b1 - b2;
+            d2 = x0 + c2 * d1 - d2;  e2 = x0 + c3 * e1 - e2;
+            a1 = x1 + c0 * a2 - a1;  b1 = x1 + c1 * b2 - b1;
+            d1 = x1 + c2 * d2 - d1;  e1 = x1 + c3 * e2 - e1;
+        }
+        for (; i < W; i++) {
             const float x = rx->xw[i];
             const float a0 = x + c0 * a1 - a2;
             const float b0 = x + c1 * b1 - b2;
