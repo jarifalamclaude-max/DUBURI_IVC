@@ -1,0 +1,192 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<title>DUBURI Acoustic Modem — Technical Design</title>
+<style>
+@page { size: A4; margin: 16mm 15mm 16mm 15mm; }
+:root { --ink:#16202a; --muted:#56636f; --line:#d5dde5; --acc:#0a6f6a; --soft:#eef4f6; --warn:#8a5a00; }
+* { box-sizing:border-box; }
+body { font: 10.2pt/1.45 "DejaVu Sans", "Liberation Sans", Arial, sans-serif; color:var(--ink); margin:0; }
+h1 { font-size:22pt; margin:0 0 4pt; color:var(--acc); }
+h2 { font-size:14pt; margin:18pt 0 6pt; padding-bottom:3pt; border-bottom:2px solid var(--acc); page-break-after:avoid; }
+h3 { font-size:11.2pt; margin:12pt 0 4pt; page-break-after:avoid; }
+p { margin:4pt 0 6pt; }
+.sub { color:var(--muted); font-size:11pt; margin-bottom:10pt; }
+.meta { font-size:9pt; color:var(--muted); border-top:1px solid var(--line); border-bottom:1px solid var(--line); padding:5pt 0; margin:8pt 0 12pt; }
+table { border-collapse:collapse; width:100%; margin:6pt 0 10pt; font-size:9.2pt; page-break-inside:avoid; }
+th, td { border:1px solid var(--line); padding:3.5pt 5pt; text-align:left; vertical-align:top; }
+th { background:var(--soft); font-weight:700; }
+td.n, th.n { text-align:right; font-variant-numeric:tabular-nums; }
+code, .mono { font-family:"DejaVu Sans Mono", monospace; font-size:8.8pt; background:#f3f6f8; padding:0 2pt; border-radius:2pt; }
+.box { border:1px solid var(--line); background:#fafcfd; border-left:4px solid var(--acc); padding:6pt 9pt; margin:8pt 0; page-break-inside:avoid; }
+.warn { border-left-color:var(--warn); }
+.eq { font-family:"DejaVu Serif", serif; font-style:italic; text-align:center; margin:6pt 0; font-size:10.5pt; }
+figure { margin:8pt 0 12pt; page-break-inside:avoid; text-align:center; }
+figcaption { font-size:8.8pt; color:var(--muted); margin-top:3pt; }
+.toc { columns:2; font-size:9.6pt; margin:4pt 0 0; padding-left:14pt; }
+ul, ol { margin:3pt 0 6pt 0; padding-left:16pt; } li { margin:1.5pt 0; }
+.pb { page-break-before:always; }
+.small { font-size:8.8pt; color:var(--muted); }
+</style></head><body>
+
+<h1>DUBURI Acoustic Modem</h1>
+<div class="sub">Technical design: signal design, filtering chain, frequency plan, detection and decoding — for AUV/ROV inter-vehicle text and command links (air and underwater)</div>
+<div class="meta">Firmware 2.1 (ESP32) · modem core <span class="mono">firmware/DuburiModem/am_core.c</span> (same C file in the firmware, PC tests and simulators) · web pages <span class="mono">pc/</span> · simulations <span class="mono">sim/</span></div>
+
+<ol class="toc">
+<li>System overview</li><li>Frequency plan and modes</li><li>How the tones (pitches) are fixed</li><li>Packet and waveform structure</li>
+<li>Transmit chain and its filters</li><li>Receive chain: analog filtering</li><li>Receive chain: digital signal processing</li><li>Error control: coding, interleaving, CRC, repeat combining</li>
+<li>Channel test (probe / spectrum)</li><li>Performance (simulation)</li><li>Hardware variants</li><li>Assumptions and limits</li>
+</ol>
+
+<h2>1. System overview</h2>
+<p>DUBURI sends short text messages and commands as sound. Each message is cut into packets of 2 text bytes; each packet is a sequence of 64 short tones (multiple-frequency-shift keying, MFSK). The receiver measures, every few milliseconds, how much energy each of the 24 possible tones carries, finds the start of a packet from a fixed 10-tone preamble, reads one 2-bit symbol per tone slot, and corrects errors with a convolutional code before checking a CRC.</p>
+<figure>
+<svg viewBox="0 0 760 170" width="100%" xmlns="http://www.w3.org/2000/svg" font-family="DejaVu Sans, Arial" font-size="11">
+<defs><marker id="a" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#0a6f6a"/></marker></defs>
+<g fill="#eef4f6" stroke="#0a6f6a" stroke-width="1.2">
+<rect x="5" y="15" width="92" height="44" rx="5"/><rect x="117" y="15" width="104" height="44" rx="5"/><rect x="241" y="15" width="98" height="44" rx="5"/><rect x="359" y="15" width="108" height="44" rx="5"/><rect x="487" y="15" width="104" height="44" rx="5"/><rect x="611" y="15" width="140" height="44" rx="5"/>
+<rect x="5" y="105" width="92" height="44" rx="5"/><rect x="117" y="105" width="104" height="44" rx="5"/><rect x="241" y="105" width="98" height="44" rx="5"/><rect x="359" y="105" width="108" height="44" rx="5"/><rect x="487" y="105" width="104" height="44" rx="5"/><rect x="611" y="105" width="140" height="44" rx="5"/></g>
+<g fill="#16202a" text-anchor="middle">
+<text x="51" y="34">PC sender</text><text x="51" y="49" font-size="9.5">text → bytes</text>
+<text x="169" y="34">ESP32 TX</text><text x="169" y="49" font-size="9.5">CRC, code, tones</text>
+<text x="290" y="34">RC + volume</text><text x="290" y="49" font-size="9.5">smooth, DC block</text>
+<text x="413" y="34">Power amp</text><text x="413" y="49" font-size="9.5">XH-M542 / PAM8403</text>
+<text x="539" y="34">Exciter / spk</text><text x="539" y="49" font-size="9.5">window in tube</text>
+<text x="681" y="34">Water / air channel</text><text x="681" y="49" font-size="9.5">spreading, echoes, noise</text>
+<text x="681" y="124">Hydrophone / mic</text><text x="681" y="139" font-size="9.5">piezo · MAX9814 · VB-SP06</text>
+<text x="539" y="124">Analog filter</text><text x="539" y="139" font-size="9.5">HPF, gain, LPF</text>
+<text x="413" y="124">Bias + anti-alias</text><text x="413" y="139" font-size="9.5">≈1.3 V, ≈10 kHz</text>
+<text x="290" y="124">ESP32 ADC</text><text x="290" y="139" font-size="9.5">12 bit, 50 kHz, DMA</text>
+<text x="169" y="124">DSP + decoder</text><text x="169" y="139" font-size="9.5">Goertzel, Viterbi</text>
+<text x="51" y="124">PC receiver</text><text x="51" y="139" font-size="9.5">text, stats</text></g>
+<g stroke="#0a6f6a" stroke-width="1.6" marker-end="url(#a)" fill="none">
+<path d="M97 37 H115"/><path d="M221 37 H239"/><path d="M339 37 H357"/><path d="M467 37 H485"/><path d="M591 37 H609"/><path d="M681 59 V103"/>
+<path d="M611 127 H593"/><path d="M487 127 H469"/><path d="M359 127 H341"/><path d="M241 127 H223"/><path d="M117 127 H99"/></g>
+</svg>
+<figcaption>Figure 1. Signal chain. The PC pages talk to the boards over USB serial (Web Serial); the boards do all modem work.</figcaption>
+</figure>
+
+<h2>2. Frequency plan and modes</h2>
+<p>All modes use 24 tones. A mode fixes the band (lowest tone f<sub>0</sub>, spacing Δf) and the timing (slot length and the analysis window inside it). Both boards must be in the same mode.</p>
+<table>
+<tr><th>Mode</th><th>Tones (Hz)</th><th class="n">Δf</th><th class="n">Slot / window</th><th class="n">Guard</th><th class="n">Packet</th><th>Use</th></tr>
+<tr><td><b>WATER</b></td><td>3000 … 8750</td><td class="n">250 Hz</td><td class="n">20 / 16 ms</td><td class="n">4 ms</td><td class="n">1.28 s</td><td>pool / sea, hydrophone that hears high notes (piezo + preamp)</td></tr>
+<tr><td><b>AIR</b></td><td>3000 … 8750</td><td class="n">250 Hz</td><td class="n">40 / 32 ms</td><td class="n">8 ms</td><td class="n">2.56 s</td><td>rooms (long reverberation, 4.3× slower sound)</td></tr>
+<tr><td><b>LOW</b></td><td>1500 … 4375</td><td class="n">125 Hz</td><td class="n">40 / 32 ms</td><td class="n">8 ms</td><td class="n">2.56 s</td><td>receivers that lose high notes (air mic in a housing, CCTV pickup, large piezo) — air or water</td></tr>
+</table>
+<p><b>Why these bands.</b> (1) Above ~1.2 kHz: pumps, flow, motors and thruster blade-rate noise are strongest at low frequency. (2) The lowest tone is chosen so that the 3rd harmonic of the square-wave transmitter lies above the band: 3 × 3000 = 9000 Hz &gt; 8750 Hz; 3 × 1500 = 4500 Hz &gt; 4375 Hz. Even harmonics of a 50 % square wave are zero, so no harmonic of any tone falls on another tone. (3) Below ~9 kHz: the ESP32 samples at 50 kHz behind a ≈10 kHz anti-alias filter, and absorption is negligible at pool distances (fresh water &lt; 0.001 dB/m at 9 kHz; air ≈ 0.1 dB/m at 8 kHz).</p>
+<p><b>Data rate.</b> A packet carries 2 text bytes: 12.5 bit/s in WATER and 6.25 bit/s in AIR/LOW while the tones play; with the 0.4 s gap between packets and the default of 2 copies per packet, about 4.8 bit/s (WATER) and 2.7 bit/s (AIR/LOW) of text. Messages are 1–64 bytes (UTF-8; one Bangla letter = 3 bytes).</p>
+
+<h2>3. How the tones (pitches) are fixed</h2>
+<div class="eq">f<sub>k</sub> = f<sub>0</sub> + k · Δf ,  k = 0 … 23</div>
+<p><b>Orthogonality.</b> The receiver weights each window with a Hann window of length T<sub>w</sub>. Its spectrum is exactly zero at all integer multiples ≥ 2 of the bin spacing 1/T<sub>w</sub>, so tones that are a whole number of bins (≥ 2) apart do not leak into each other. WATER: 1/16 ms = 62.5 Hz, Δf = 250 Hz = 4 bins. AIR: 1/32 ms = 31.25 Hz, Δf = 8 bins. LOW: Δf = 125 Hz = 4 bins — the same separation as WATER, which is why LOW needs the longer 32 ms window.</p>
+<p><b>Frequency hopping (6 sets × 4 tones).</b> Data slot <i>i</i> uses hop set <i>s</i> = <i>i</i> mod 6 and sends the 2-bit value <i>v</i> as tone <i>k</i> = <i>s</i> + 6<i>v</i>. Inside one slot the 4 candidates are 6 tones apart (1500 Hz in WATER/AIR, 750 Hz in LOW), so a frequency-selective fade rarely hits all four, and a set is reused only every 6 slots (120 ms WATER, 240 ms AIR/LOW), giving echoes time to decay before the same frequencies are listened to again.</p>
+<p><b>Preamble.</b> 10 slots with tone indices {0, 14, 6, 22, 9, 17, 4, 21, 5, 11} — WATER/AIR: 3000, 6500, 4500, 8500, 5250, 7250, 4000, 8250, 4250, 5750 Hz; LOW: 1500, 3250, 2250, 4250, 2625, 3625, 2000, 4125, 2125, 2875 Hz. Neighbouring preamble tones are far apart in frequency, all 10 differ, data slots of another packet can match at most 2 of them, and no preamble hop set is reused by data within 6 slots.</p>
+<p><b>Generating exact pitches.</b> ESP32: the LEDC peripheral produces a 50 % square wave; the CPU only changes its frequency at each slot boundary (worst-case frequency error 1.1 Hz at 8.75 kHz, far below the 31–62 Hz bin width). Slot timing comes from <span class="mono">esp_timer</span> (µs). Arduino Nano: Timer1 in CTC mode; STM32 Black Pill: TIM1 PWM. The receiver measures its own ADC rate against the CPU clock and retunes (§7), so small clock errors on either side are absorbed by the early/late timing tracker.</p>
+
+<h2>4. Packet and waveform structure</h2>
+<table>
+<tr><th>Field</th><th>Bits</th><th>Content</th></tr>
+<tr><td>dst / src</td><td class="n">4 + 4</td><td>node addresses (15 = broadcast)</td></tr>
+<tr><td>seq / flags</td><td class="n">4 + 4</td><td>sequence (repeats are dropped), TEXT / FIRST / LAST or ACK-request / ACK</td></tr>
+<tr><td>cmd, arg</td><td class="n">8 + 8</td><td>2 text bytes (or command + argument)</td></tr>
+<tr><td>CRC-16/CCITT-FALSE</td><td class="n">16</td><td>over the 4 bytes above</td></tr>
+<tr><td>tail</td><td class="n">6</td><td>zeros to flush the convolutional encoder</td></tr>
+</table>
+<p>54 information bits → rate-½ convolutional code → 108 coded bits → interleaved → 54 data slots × 2 bits. With the 10-slot preamble a packet is 64 slots. A message of N bytes is ⌈N/2⌉ packets; FIRST/LAST flags and the running sequence number let the receiver rebuild it, mark lost bytes, and drop repeated copies.</p>
+
+<h2>5. Transmit chain and its filters</h2>
+<table>
+<tr><th>Stage</th><th>Component</th><th>Filter / function</th></tr>
+<tr><td>Tone source</td><td>ESP32 GPIO25 (LEDC, 3.3 V square)</td><td>exact frequency per slot, silence between packets</td></tr>
+<tr><td>Smoothing low-pass</td><td>4.7 kΩ + 3.3 nF to GND</td><td>1st-order LPF, f<sub>c</sub> = 1/(2π·4.7k·3.3n) ≈ 10.3 kHz: removes sharp edges and part of the 5th+ harmonics</td></tr>
+<tr><td>DC block</td><td>1 µF series</td><td>high-pass into the volume trimmer (≈16 Hz with 10 kΩ): the square wave's 1.65 V average never reaches the amplifier/speaker</td></tr>
+<tr><td>Volume</td><td>10 kΩ trimmer</td><td>sets drive; start at minimum</td></tr>
+<tr><td>Power amplifier</td><td>XH-M542 (TPA3116D2, 12 V, ≈15 W into 4 Ω) or PAM8403 (air)</td><td>class-D, bridged output (never to GND)</td></tr>
+<tr><td>Transducer</td><td>40 mm 4 Ω 25 W exciter glued inside a 4 mm acrylic window of a sealed PVC tube</td><td>mechanical band-pass; the window radiates into the water, the exciter stays dry</td></tr>
+<tr><td>Heat guard</td><td>firmware "heat bucket"</td><td>WATER/LOW ≤ 50 % on-time (burst 6/8 s), AIR ≤ 75 % (10 s)</td></tr>
+</table>
+
+<h2>6. Receive chain: analog filtering</h2>
+<p>Three front ends are supported; all end in the same ESP32 ADC input (GPIO34, 12 bit, 12 dB attenuation, usable ≈0.15–2.45 V).</p>
+<h3>6.1 Piezo hydrophone + 2-stage LM358 preamp (WATER reference design)</h3>
+<ul>
+<li>Input: 100 nF coupling into 1 MΩ to VREF; VREF = 3.3 × 6.8k/(10k+6.8k) ≈ 1.34 V (divider from a 10 Ω/100 µF-filtered 3.3 V).</li>
+<li>Stage 1: non-inverting, gain 1 + 100k/3.3k ≈ 31 (30 dB); 33 nF in series with the 3.3 kΩ gain resistor → high-pass ≈ 1.5 kHz; 150 pF across 100 kΩ → low-pass ≈ 10.6 kHz.</li>
+<li>Stage 2: gain 1 … 46 (0–33 dB, RV2 = receiver volume); 47 nF/2.2 kΩ high-pass ≈ 1.5 kHz; 100 pF feedback low-pass.</li>
+<li>Output: 3.3 kΩ + 4.7 nF anti-alias low-pass ≈ 10.3 kHz (also protects the pin). Overall: band-pass ≈1.6–8 kHz, gain 30–63 dB.</li>
+</ul>
+<h3>6.2 MAX9814 module (air, or with its mic replaced by a piezo)</h3>
+<ul><li>Built-in low-noise amplifier with AGC (40–60 dB, GAIN pin open = 60 dB); 10 Ω/100 µF supply filter; 3.3 kΩ + 4.7 nF anti-alias (≈10.3 kHz). With a piezo on the mic pads, the 2.2 kΩ mic-bias resistor and the piezo capacitance form a mild high-pass (≈3.6 kHz for 20 nF).</li></ul>
+<h3>6.3 VB-SP06 CCTV pickup + LM386 (the current underwater receiver)</h3>
+<ul>
+<li>The VB-SP06 already contains a preamp (line output up to 6 Vpp, 12 V supply from an LM2596 buck converter).</li>
+<li><b>22 nF series capacitor into the LM386 module's 10 kΩ volume pot</b> → 1st-order high-pass at f<sub>c</sub> = 1/(2π·10k·22n) ≈ 720 Hz. Pump/flow hum is removed <i>before</i> the ×200 LM386, so it cannot drive it into clipping (clipping on strong hum would crush the weak tones).</li>
+<li>LM386 module (×200, 4–12 V, here 12 V), volume pot set so the signal never clips.</li>
+<li>Input network: 1 µF AC coupling → 22 kΩ series → node with 15 kΩ to 3.3 V and 10 kΩ to GND: bias 3.3·10/(15+10) ≈ 1.32 V, signal divided by (6k)/(22k+6k) ≈ 1/4.7; even a ±5.5 V clipping LM386 output stays within 0.14–2.5 V. 3.3 nF from the node to GND with ≈4.7 kΩ source → anti-alias ≈10 kHz. The 22 kΩ limits any fault current into the pin to &lt; 0.3 mA.</li>
+</ul>
+
+<h2>7. Receive chain: digital signal processing</h2>
+<table>
+<tr><th>Step</th><th>Method</th><th>Parameters</th></tr>
+<tr><td>Sampling</td><td>ESP32 ADC1 continuous mode with DMA, on its own core</td><td>50 kHz nominal; the real rate is measured against the CPU clock every 2 s and the receiver is retuned (±0.02 %)</td></tr>
+<tr><td>DC removal</td><td>1st-order IIR: dc ← dc + (x − dc)/1024</td><td>high-pass ≈ f<sub>s</sub>/(2π·1024) ≈ 7.8 Hz</td></tr>
+<tr><td>Windowing</td><td>Hann window over the last T<sub>w</sub></td><td>16 ms (800 samples) or 32 ms (1600); sidelobes −31 dB, zero leakage at ≥2 bins</td></tr>
+<tr><td>Filter bank</td><td>24 Goertzel filters (one narrow band-pass per tone), 4 tones per pass</td><td>energy E<sub>k</sub> = s<sub>1</sub>² + s<sub>2</sub>² − c·s<sub>1</sub>s<sub>2</sub>, c = 2cos(2πf<sub>k</sub>/f<sub>s</sub>)</td></tr>
+<tr><td>Noise whitening</td><td>per-tone adaptive noise floor N<sub>k</sub>; z<sub>k</sub> = E<sub>k</sub>/N<sub>k</sub></td><td>first 40 hops averaged; then α = 1/256, each update limited to 8×N<sub>k</sub> (a tone cannot pull the floor up); learned only while not decoding</td></tr>
+<tr><td>Preamble search</td><td>every 2.5 ms (hop): share z<sub>k</sub>/Σz of the expected preamble tone, 10 slots back in time</td><td>trigger: mean share ≥ 0.14 and expected tone is the loudest in ≥ 5 of 10 slots</td></tr>
+<tr><td>Packet start</td><td>centroid of the score plateau over 14 hops (top 85 %)</td><td>sub-hop start estimate</td></tr>
+<tr><td>Symbol decision</td><td>4 candidate tones of the slot's hop set; soft bits</td><td>LLR<sub>MSB</sub> = max(ln z<sub>0</sub>, ln z<sub>1</sub>) − max(ln z<sub>2</sub>, ln z<sub>3</sub>), LLR<sub>LSB</sub> = max(ln z<sub>0</sub>, ln z<sub>2</sub>) − max(ln z<sub>1</sub>, ln z<sub>3</sub>), clamped ±20</td></tr>
+<tr><td>Timing tracking</td><td>early/late gate: windows ±1 ms around the slot end on the winning tone</td><td>when z &gt; 4: adj += 0.25·D·(E<sub>late</sub>−E<sub>early</sub>)/(E<sub>late</sub>+E<sub>early</sub>), limited to ±¼ slot</td></tr>
+<tr><td>Link quality</td><td>median over 54 slots of 10·log<sub>10</sub>(z−1) of the decided tone</td><td>q ≥ 10 dB good, 7–10 OK, &lt; 7 weak</td></tr>
+<tr><td>Self-mute</td><td>receiver ignores input while its own board transmits</td><td>packet + 40 ms + 120 ms (WATER) / 300 ms (AIR, LOW) echo tail</td></tr>
+</table>
+
+<h2>8. Error control</h2>
+<ul>
+<li><b>Convolutional code</b>: K = 7, rate ½, generators 171/133 (octal) — the code used by Wi-Fi and deep-space links; free distance 10. <b>Soft-decision Viterbi</b> decoder (64 states), zero-tail termination.</li>
+<li><b>Interleaver</b>: coded bit c → slot (37c mod 54), MSB for c &lt; 54, LSB otherwise. Neighbouring coded bits land ≥ 3 slots apart and in different hop sets, so a burst or a faded frequency produces scattered, correctable errors.</li>
+<li><b>CRC-16/CCITT-FALSE</b> (poly 0x1021, init 0xFFFF) rejects every damaged packet (false accept 1 in 65 536). In 60 s of pure noise per mode the receiver delivered 0 false packets.</li>
+<li><b>Repeat ("Chase") combining</b> (firmware 2.1): every text packet is sent twice by default. When a copy fails its CRC, its 108 soft bits are kept for 12 s (up to 2 copies). A failing repeat is added soft-bit by soft-bit to the stored copies ({new+1}, {new+2}, {new+1+2}) and decoded again: the signal adds coherently, the noise only partly, and bursts that ruined different parts of each copy are filled in. Tested: two copies each with 36 of 54 slots destroyed decode only together; at the white-noise threshold 13/40 packets instead of 4/40; two different damaged packets never produce a wrong one.</li>
+<li><b>Text layer</b>: FIRST/LAST flags and sequence numbers rebuild messages, drop duplicate copies (6 s window), close unfinished messages after 8 s and mark missing bytes (shown as a red “?”).</li>
+</ul>
+
+<h2>9. Channel test (probe / spectrum)</h2>
+<p>Which band a given hydrophone/microphone actually hears underwater is unknown in advance (an air microphone in a waterproof housing loses high notes under water; this one did hear a ~400 Hz horn). The channel test measures it: the sender plays 19 test tones (500 Hz … 9.5 kHz, 300 ms each); the receiver runs a Goertzel detector at each test frequency every 250 ms over its normal window and reports the SNR above that frequency's own noise floor (first 8 runs set the floor, ordinary values update it at 0.05, loud ones at 0.001). The receiver page keeps the best value per frequency, shades the bands, and recommends the mode whose band has the higher mean SNR (AIR vs LOW in air, WATER vs LOW in water); below 6 dB in both it reports that the sound is not getting through.</p>
+
+<h2>10. Performance (simulation)</h2>
+<p>All numbers come from the real C modem core run against simulated recordings (<span class="mono">sim/</span>): image-method pool response (25 × 25 × 8 m arena, tiled walls r = 0.85, surface −0.9), pump hum, thruster noise with blade-rate modulation, clicks, transmitter speaker/exciter response with ±5 dB ripple, the analog front end and the ADC.</p>
+<table>
+<tr><th>Scenario (WATER, MAX9814/piezo front end)</th><th class="n">1–32 m</th></tr>
+<tr><td>Expected source (152.6 dB re 1 µPa @ 1 m), quiet / pump / own thrusters</td><td class="n">20/20 at every distance</td></tr>
+<tr><td>Pessimistic source (−10 dB), own thrusters (SNR ≈ 11 dB at 32 m)</td><td class="n">20/20</td></tr>
+<tr><td>Failure point at 32 m, thrusters on</td><td class="n">source ≈ 35 dB weaker</td></tr>
+</table>
+<table>
+<tr><th>CCTV mic modelled (roll-off f<sub>c</sub>, own noise = quiet pool), 20 m, 16 packets</th><th class="n">WATER</th><th class="n">LOW</th></tr>
+<tr><td>f<sub>c</sub> = 1.5 kHz, source −20 dB</td><td class="n">12/16</td><td class="n">16/16</td></tr>
+<tr><td>f<sub>c</sub> = 1.5 kHz, source −30 dB</td><td class="n">0/16</td><td class="n">16/16</td></tr>
+<tr><td>f<sub>c</sub> = 1.5 kHz, source −35 dB (2 copies)</td><td class="n">0/16</td><td class="n">16/16</td></tr>
+<tr><td>f<sub>c</sub> = 2.5 kHz, source −35 dB (1 copy / 2 copies)</td><td class="n">3 / 7 of 16</td><td class="n">16/16</td></tr>
+<tr><td>f<sub>c</sub> = 4 kHz, source −35 dB</td><td class="n">15/16</td><td class="n">16/16</td></tr>
+</table>
+<p>Conclusion: when the receiver loses high notes underwater (f<sub>c</sub> ≤ 2.5 kHz), LOW gains roughly 15–25 dB of margin over WATER; with a flat hydrophone both work. Repeat combining recovers packets at the edge (e.g. 3 → 7 of 16). ESP32 vs other front ends: Black Pill (50 kHz sampled, half-band decimated to 25 kHz) gives identical results; an Arduino Nano front end (10-bit, 5 V reference) loses only at the extreme edge.</p>
+
+<h2>11. Hardware variants</h2>
+<table>
+<tr><th>Board</th><th>Role</th><th>Notes</th></tr>
+<tr><td>ESP32 DevKit (firmware/DuburiModem)</td><td>full modem, standalone</td><td>recommended; receiver on core 0 (estimated ≈25 % CPU in WATER, ≈45 % in AIR/LOW; check with stats), heat guard, NVS mode memory</td></tr>
+<tr><td>STM32F411 Black Pill</td><td>full modem</td><td>TIM2-triggered ADC + DMA, 23-tap half-band FIR 50 → 25 kHz (flat to 8.75 kHz, −47 dB ≥ 16.25 kHz)</td></tr>
+<tr><td>Arduino Nano</td><td>front end only</td><td>samples A0 at 38.46 kHz and plays tones; the modem runs in the PC page (measures the Nano's real rate)</td></tr>
+<tr><td>Laptop / phone</td><td>no board</td><td>Web Audio microphone/speaker, same JS modem port (AIR/WATER)</td></tr>
+</table>
+
+<h2>12. Assumptions and limits</h2>
+<ul>
+<li>The underwater response and self-noise of the VB-SP06 are not published; the simulation sweeps them. The channel test replaces this assumption with a measurement — run it first.</li>
+<li>Source levels assume ≈0.1 % electro-acoustic efficiency of the exciter-window transducer (pessimistic case 0.01 %).</li>
+<li>Throughput is low by design (robustness first). Doppler is negligible for ROV speeds (&lt; 2 Hz at 4 kHz and 0.5 m/s).</li>
+<li>IP66 microphones are splash-proof, not rated for immersion; a sealed piezo hydrophone is the robust underwater receiver.</li>
+</ul>
+<p class="small">Sources in the repository: firmware/DuburiModem/am_core.c (signal design, DSP, coding), firmware/DuburiModem/DuburiModem.ino (TX timing, heat guard, probe), docs/wiring/*.png (circuits), sim/arena_sim.py, sim/frontend_sim.py, sim/low_band_sim.py and sim/results/ (performance), tests/test_core.c (unit and loopback tests).</p>
+</body></html>
